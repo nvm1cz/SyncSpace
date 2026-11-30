@@ -212,3 +212,132 @@ int storage_list(int group_id, const char *rel, FileInfo *out, int capacity)
     closedir(dir);
     return count;
 }
+
+// Rename a file or directory directly under group root: storage/groups/<group_id>/
+int storage_rename(int group_id, const char *old_name, const char *new_name)
+{
+    if (group_id <= 0 || !validate_name(old_name) || !validate_name(new_name)) {
+        return SS_ERR_INVALID;
+    }
+
+    char group_path[512];
+    int len = snprintf(group_path, sizeof(group_path), "%s/%d", GROUPS_DIR, group_id);
+    if (len < 0 || (size_t)len >= sizeof(group_path)) {
+        return SS_ERR_INVALID;
+    }
+
+    struct stat st;
+    if (stat(group_path, &st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return SS_ERR_IO;
+    }
+
+    char old_path[1024];
+    len = snprintf(old_path, sizeof(old_path), "%s/%s", group_path, old_name);
+    if (len < 0 || (size_t)len >= sizeof(old_path)) {
+        return SS_ERR_INVALID;
+    }
+
+    struct stat old_st;
+    if (lstat(old_path, &old_st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (S_ISLNK(old_st.st_mode)) {
+        return SS_ERR_INVALID;
+    }
+    if (!S_ISREG(old_st.st_mode) && !S_ISDIR(old_st.st_mode)) {
+        return SS_ERR_INVALID;
+    }
+
+    char new_path[1024];
+    len = snprintf(new_path, sizeof(new_path), "%s/%s", group_path, new_name);
+    if (len < 0 || (size_t)len >= sizeof(new_path)) {
+        return SS_ERR_INVALID;
+    }
+
+    struct stat new_st;
+    if (lstat(new_path, &new_st) == 0) {
+        return SS_ERR_EXISTS;
+    }
+    if (errno != ENOENT) {
+        return SS_ERR_IO;
+    }
+
+    if (rename(old_path, new_path) != 0) {
+        if (errno == ENOENT) {
+            return SS_ERR_NOT_FOUND;
+        }
+        if (errno == EEXIST || errno == ENOTEMPTY) {
+            return SS_ERR_EXISTS;
+        }
+        if (errno == EINVAL) {
+            return SS_ERR_INVALID;
+        }
+        return SS_ERR_IO;
+    }
+
+    return 0;
+}
+
+// Delete a file or an empty directory directly under group root: storage/groups/<group_id>/
+int storage_delete(int group_id, const char *name)
+{
+    if (group_id <= 0 || !validate_name(name)) {
+        return SS_ERR_INVALID;
+    }
+
+    char group_path[512];
+    int len = snprintf(group_path, sizeof(group_path), "%s/%d", GROUPS_DIR, group_id);
+    if (len < 0 || (size_t)len >= sizeof(group_path)) {
+        return SS_ERR_INVALID;
+    }
+
+    struct stat st;
+    if (stat(group_path, &st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return SS_ERR_IO;
+    }
+
+    char target_path[1024];
+    len = snprintf(target_path, sizeof(target_path), "%s/%s", group_path, name);
+    if (len < 0 || (size_t)len >= sizeof(target_path)) {
+        return SS_ERR_INVALID;
+    }
+
+    struct stat target_st;
+    if (lstat(target_path, &target_st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (S_ISLNK(target_st.st_mode)) {
+        return SS_ERR_INVALID;
+    }
+
+    if (S_ISDIR(target_st.st_mode)) {
+        if (rmdir(target_path) != 0) {
+            if (errno == ENOTEMPTY || errno == EEXIST) {
+                return SS_ERR_NOT_EMPTY;
+            }
+            if (errno == ENOENT) {
+                return SS_ERR_NOT_FOUND;
+            }
+            return SS_ERR_IO;
+        }
+        return 0;
+    }
+
+    if (S_ISREG(target_st.st_mode)) {
+        if (unlink(target_path) != 0) {
+            if (errno == ENOENT) {
+                return SS_ERR_NOT_FOUND;
+            }
+            return SS_ERR_IO;
+        }
+        return 0;
+    }
+
+    return SS_ERR_INVALID;
+}
