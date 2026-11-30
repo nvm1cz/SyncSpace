@@ -38,6 +38,29 @@ static int check_group_access(int sock, int uid, int gid, int *passed)
     return 0;
 }
 
+static int check_group_owner(int sock, int uid, int gid, int *passed)
+{
+    *passed = 0;
+
+    if (uid <= 0) {
+        return send_line(sock, "ERR|AUTH_REQUIRED\n");
+    }
+    if (gid <= 0) {
+        return send_line(sock, "ERR|BAD_REQUEST\n");
+    }
+
+    int role = group_role(uid, gid);
+    if (role < 0) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
+    if (role < 2) {
+        return send_line(sock, "ERR|FORBIDDEN\n");
+    }
+
+    *passed = 1;
+    return 0;
+}
+
 int cmd_mkdir(int sock, int uid, int gid, const char *name)
 {
     int passed = 0;
@@ -215,4 +238,57 @@ int cmd_download(int sock, int uid, int gid, const char *name)
     }
 
     return 0;
+}
+
+int cmd_rename(int sock, int uid, int gid, const char *old_name,
+               const char *new_name)
+{
+    int passed = 0;
+    if (check_group_owner(sock, uid, gid, &passed) < 0) {
+        return -1;
+    }
+    if (!passed) {
+        return 0;
+    }
+
+    int rc = storage_rename(gid, old_name, new_name);
+    if (rc == 0) {
+        return send_line(sock, "OK|RENAME\n");
+    }
+    if (rc == SS_ERR_INVALID) {
+        return send_line(sock, "ERR|BAD_REQUEST\n");
+    }
+    if (rc == SS_ERR_NOT_FOUND) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
+    if (rc == SS_ERR_EXISTS) {
+        return send_line(sock, "ERR|EXISTS\n");
+    }
+    return send_line(sock, "ERR|IO\n");
+}
+
+int cmd_delete(int sock, int uid, int gid, const char *name)
+{
+    int passed = 0;
+    if (check_group_owner(sock, uid, gid, &passed) < 0) {
+        return -1;
+    }
+    if (!passed) {
+        return 0;
+    }
+
+    int rc = storage_delete(gid, name);
+    if (rc == 0) {
+        return send_line(sock, "OK|DELETE\n");
+    }
+    if (rc == SS_ERR_INVALID) {
+        return send_line(sock, "ERR|BAD_REQUEST\n");
+    }
+    if (rc == SS_ERR_NOT_FOUND) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
+    if (rc == SS_ERR_NOT_EMPTY) {
+        return send_line(sock, "ERR|NOT_EMPTY\n");
+    }
+    return send_line(sock, "ERR|IO\n");
 }
