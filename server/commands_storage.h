@@ -6,5 +6,8 @@ int cmd_list_files(int sock, int uid, int gid, const char *rel);
 int cmd_upload(int sock, int uid, int gid, const char *name,
                unsigned long long size);
 int cmd_download(int sock, int uid, int gid, const char *name);
+int cmd_rename(int sock, int uid, int gid, const char *old_name,
+               const char *new_name);
+int cmd_delete(int sock, int uid, int gid, const char *name);
 
 #endif
