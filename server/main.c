@@ -1,5 +1,7 @@
 #include "../common/api.h"
 #include "../common/commands.h"
+#include "audit.h"
+#include "commands_audit.h"
 #include "commands_groups.h"
 #include "commands_storage.h"
 #include "persistence.h"
@@ -20,7 +22,7 @@
 typedef enum {
     PING, QUIT, REGISTER, LOGIN, LOGOUT, CREATE_GROUP, LIST_GROUPS,
     REQUEST_JOIN, LIST_REQUESTS, APPROVE_JOIN, LIST_MEMBERS,
-    MKDIR, LIST_FILES, UPLOAD, DOWNLOAD
+    MKDIR, LIST_FILES, UPLOAD, DOWNLOAD, RENAME, DELETE, LIST_LOGS
 } Command;
 
 typedef struct {
@@ -46,6 +48,9 @@ static const CommandSpec commands[] = {
     {"LIST_FILES", LIST_FILES, 3, 1},
     {"UPLOAD", UPLOAD, 4, 1},
     {"DOWNLOAD", DOWNLOAD, 3, 1},
+    {"RENAME", RENAME, 4, 1},
+    {"DELETE", DELETE, 3, 1},
+    {"LIST_LOGS", LIST_LOGS, 2, 1},
 };
 
 static int reply(int sock, const char *line)
@@ -150,6 +155,9 @@ static int dispatch(int sock, int *uid, char *line)
             if (parse_decimal(fields[3], &size) < 0) return reply(sock, SS_BAD_REQUEST);
             return cmd_upload(sock, *uid, gid, fields[2], size);
         }
+        case RENAME: return cmd_rename(sock, *uid, gid, fields[2], fields[3]);
+        case DELETE: return cmd_delete(sock, *uid, gid, fields[2]);
+        case LIST_LOGS: return cmd_list_logs(sock, *uid, gid);
         case DOWNLOAD: return cmd_download(sock, *uid, gid, fields[2]);
         default: return -1;
     }
@@ -196,7 +204,7 @@ int main(int argc, char **argv)
         }
     }
 
-    if (persistence_init() != 0) return EXIT_FAILURE;
+    if (persistence_init() != 0 || audit_init() != 0) return EXIT_FAILURE;
 
     /* A disconnected peer must not terminate the server on macOS or Linux. */
     signal(SIGPIPE, SIG_IGN);

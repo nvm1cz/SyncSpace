@@ -7,13 +7,14 @@ GROUPS = server/groups.c
 STORAGE = server/storage.c
 TRANSFER = server/transfer.c server/commands_storage.c
 AUTH = server/auth.c
-SERVER = server/main.c server/commands_groups.c server/persistence.c $(AUTH) $(GROUPS) $(STORAGE) $(TRANSFER) $(NET)
+AUDIT = server/audit.c server/commands_audit.c
+SERVER = server/main.c $(AUDIT) server/commands_groups.c server/persistence.c $(AUTH) $(GROUPS) $(STORAGE) $(TRANSFER) $(NET)
 HEADERS = $(wildcard common/*.h server/*.h)
 
 GROUP_TESTS = build/test_groups build/test_group_transaction build/test_group_members
 TRANSFER_TESTS = build/test_transfer $(patsubst tests/test_storage2/%.c,build/%,$(wildcard tests/test_storage2/test_*.c))
 
-.PHONY: all server client test test-auth test-groups test-storage test-transfer test-connection test-e2e clean
+.PHONY: all server client test test-auth test-groups test-storage test-transfer test-week3 test-connection test-e2e clean
 all: server client
 
 server: build/server
@@ -37,11 +38,17 @@ $(GROUP_TESTS): build/%: tests/%.c $(GROUPS) tests/mocks/mock_storage.c $(HEADER
 build/test_storage: tests/test_storage.c $(STORAGE) common/api.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -o $@
 
-build/test_transfer: tests/test_transfer.c $(TRANSFER) $(STORAGE) $(NET) tests/mocks/mock_groups.c $(HEADERS) | build
+build/test_transfer build/test_storage_manage: build/%: tests/%.c $(TRANSFER) $(STORAGE) $(NET) tests/mocks/mock_groups.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -pthread -o $@
 
 build/test_c%: tests/test_storage2/test_c%.c $(TRANSFER) $(STORAGE) $(NET) tests/mocks/mock_groups.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -pthread -o $@
+
+build/test_audit: tests/test_audit.c $(AUDIT) $(NET) $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -pthread -lsqlite3 -o $@
+
+test-week3: build/test_audit build/test_storage_manage
+	$(run_isolated)
 
 # Each storage test gets a fresh working directory, even under make -j.
 define run_isolated
@@ -51,7 +58,7 @@ define run_isolated
 	done
 endef
 
-test: test-auth test-groups test-storage test-transfer test-e2e
+test: test-auth test-groups test-storage test-transfer test-week3 test-e2e
 
 test-auth: build/test_auth
 	./build/test_auth
@@ -70,6 +77,7 @@ test-connection: all
 
 test-e2e: test-connection
 	python3 -B tests/test_e2e.py
+	python3 -B tests/test_w3_e2e.py
 
 clean:
 	rm -rf build

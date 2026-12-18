@@ -1,4 +1,4 @@
-# SyncSpace Week 2 TCP protocol
+# SyncSpace Week 3 TCP protocol
 
 The server uses IPv4 TCP and defaults to port 9090. On connection it sends
 `OK|CONNECTED|SyncSpace\n`. Except during a file transfer, each message is
@@ -23,6 +23,9 @@ fragmentation and combined requests.
 | `LIST_FILES\|group_id\|.` | `OK\|FILES\|N`, `ITEM\|type\|name\|size` rows, `END` | Group member or leader |
 | `UPLOAD\|group_id\|filename\|size` | `READY`, then `OK\|UPLOAD` after the bytes | Group member or leader |
 | `DOWNLOAD\|group_id\|filename` | `FILE\|size`, then file bytes | Group member or leader |
+| `RENAME\|gid\|old\|new` | `OK\|RENAME` | Group leader |
+| `DELETE\|gid\|name` | `OK\|DELETE` | Group leader |
+| `LIST_LOGS\|gid` | `OK\|LOGS\|N`, `LOG\|uid\|unix_ts\|ACTION\|target` rows, `END` | Group member or leader |
 | `QUIT` | `OK\|BYE`, then EOF | Any connection |
 
 Every list has exactly `N` rows, including zero rows for an empty list.
@@ -63,3 +66,26 @@ For a download, consume exactly the byte count after `FILE|size\n`. The
 server sends the bytes immediately after the header. There is no trailing
 newline or completion reply. A zero-byte transfer still uses its normal
 header. Both programs stream in chunks no larger than 64 KiB.
+
+## File management and activity
+
+The three Week 3 commands require login (`ERR|AUTH_REQUIRED`). A missing
+group returns `ERR|NOT_FOUND`. Outsiders and members attempting leader-only
+commands receive `ERR|FORBIDDEN`. Invalid field counts or IDs return
+`ERR|BAD_REQUEST`.
+
+RENAME and DELETE operate directly under the group root. The same 1–64
+character name rules as transfers apply to both source and destination.
+Reject invalid names, nested paths and symbolic links with `ERR|BAD_REQUEST`.
+A missing source returns `ERR|NOT_FOUND`. RENAME works for files and
+directories and refuses an existing destination (`ERR|EXISTS`). DELETE
+removes one file or empty directory. A nonempty directory returns
+`ERR|NOT_EMPTY` and retains its contents.
+
+LIST_LOGS returns at most 20 entries for that group, newest insertion first.
+Each row includes the acting user ID and Unix time in seconds. Successful
+UPLOAD and DELETE actions record the name. RENAME records `old:new`.
+Rejected operations produce no entry. An empty list is `OK|LOGS|0` followed
+by `END`. Filesystem or SQLite failures return `ERR|IO`. The filesystem
+change precedes the audit insert, so check the file state before retrying
+after an I/O error.
