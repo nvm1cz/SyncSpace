@@ -22,6 +22,7 @@
 typedef enum {
     PING, QUIT, REGISTER, LOGIN, LOGOUT, CREATE_GROUP, LIST_GROUPS,
     REQUEST_JOIN, LIST_REQUESTS, APPROVE_JOIN, LIST_MEMBERS,
+    INVITE, LIST_INVITES, ACCEPT_INVITE, REJECT_INVITE, LEAVE_GROUP, KICK, COPY, MOVE,
     MKDIR, LIST_FILES, UPLOAD, DOWNLOAD, RENAME, DELETE, LIST_LOGS
 } Command;
 
@@ -44,6 +45,14 @@ static const CommandSpec commands[] = {
     {"LIST_REQUESTS", LIST_REQUESTS, 2, 1},
     {"APPROVE_JOIN", APPROVE_JOIN, 3, 1},
     {"LIST_MEMBERS", LIST_MEMBERS, 2, 1},
+    {"INVITE", INVITE, 3, 1},
+    {"LIST_INVITES", LIST_INVITES, 1, 1},
+    {"ACCEPT_INVITE", ACCEPT_INVITE, 2, 1},
+    {"REJECT_INVITE", REJECT_INVITE, 2, 1},
+    {"LEAVE_GROUP", LEAVE_GROUP, 2, 1},
+    {"KICK", KICK, 3, 1},
+    {"COPY", COPY, 4, 1},
+    {"MOVE", MOVE, 4, 1},
     {"MKDIR", MKDIR, 3, 1},
     {"LIST_FILES", LIST_FILES, 3, 1},
     {"UPLOAD", UPLOAD, 4, 1},
@@ -133,6 +142,7 @@ static int dispatch(int sock, int *uid, char *line)
             *uid = -1;
             return reply(sock, "OK|LOGOUT\n");
         case CREATE_GROUP: return cmd_create_group(sock, *uid, fields[1]);
+        case LIST_INVITES: return cmd_list_invites(sock, *uid);
         case LIST_GROUPS: return cmd_list_groups(sock, *uid);
         default: break;
     }
@@ -142,9 +152,16 @@ static int dispatch(int sock, int *uid, char *line)
     switch (spec->command) {
         case REQUEST_JOIN: return cmd_request_join(sock, *uid, gid);
         case LIST_REQUESTS: return cmd_list_requests(sock, *uid, gid);
+        case ACCEPT_INVITE: return cmd_accept_invite(sock, *uid, gid);
+        case REJECT_INVITE: return cmd_reject_invite(sock, *uid, gid);
+        case LEAVE_GROUP: return cmd_leave_group(sock, *uid, gid);
+        case INVITE:
+        case KICK:
         case APPROVE_JOIN: {
             int target = parse_id(fields[2]);
             if (target < 0) return reply(sock, SS_BAD_REQUEST);
+            if (spec->command == INVITE) return cmd_invite(sock, *uid, gid, target);
+            if (spec->command == KICK) return cmd_kick(sock, *uid, gid, target);
             return cmd_approve_join(sock, *uid, gid, target);
         }
         case LIST_MEMBERS: return cmd_list_members(sock, *uid, gid);
@@ -155,6 +172,13 @@ static int dispatch(int sock, int *uid, char *line)
             if (parse_decimal(fields[3], &size) < 0) return reply(sock, SS_BAD_REQUEST);
             return cmd_upload(sock, *uid, gid, fields[2], size);
         }
+#ifdef SYNCSPACE_STORAGE_W4
+        case COPY: return cmd_copy(sock, *uid, gid, fields[2], fields[3]);
+        case MOVE: return cmd_move(sock, *uid, gid, fields[2], fields[3]);
+#else
+        case COPY:
+        case MOVE: return reply(sock, "ERR|UNKNOWN_COMMAND\n");
+#endif
         case RENAME: return cmd_rename(sock, *uid, gid, fields[2], fields[3]);
         case DELETE: return cmd_delete(sock, *uid, gid, fields[2]);
         case LIST_LOGS: return cmd_list_logs(sock, *uid, gid);

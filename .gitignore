@@ -4,3 +4,7 @@ data/
 *.o
 .DS_Store
 plan/
+
+# Local Word task briefs
+/docs/*.doc
+/docs/*.docx

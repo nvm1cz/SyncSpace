@@ -23,6 +23,11 @@ client: build/client
 build:
 	mkdir -p build
 
+# Enable both handlers once the storage branch publishes its API.
+ifneq ($(shell grep -w cmd_copy server/commands_storage.h),)
+build/server: CPPFLAGS += -DSYNCSPACE_STORAGE_W4
+endif
+
 build/server: $(SERVER) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DSYNCSPACE_PERSISTENT $(filter %.c,$^) -pthread -lsqlite3 -o $@
 
