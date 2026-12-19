@@ -52,6 +52,7 @@ static int receive_list(int sock, const char *header)
     const char *const lists[][2] = {
         {"OK|GROUPS|", "GROUP|"},
         {"OK|REQUESTS|", "REQUEST|"},
+        {"OK|INVITES|", "INVITE|"},
         {"OK|MEMBERS|", "MEMBER|"},
         {"OK|FILES|", "ITEM|"},
         {"OK|LOGS|", "LOG|"},
@@ -173,6 +174,20 @@ static int get_file(int sock, int gid, const char *remote, const char *local)
     return result;
 }
 
+static int valid_remote_path(const char *path)
+{
+    if (strlen(path) > 64) return 0;
+    for (;;) {
+        size_t n = strspn(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
+        if (n == 0 || (n == 1 && path[0] == '.') ||
+            (n == 2 && strncmp(path, "..", 2) == 0) ||
+            (n >= 5 && strncmp(path + n - 5, ".part", 5) == 0)) return 0;
+        if (path[n] == '\0') return 1;
+        if (path[n] != '/') return 0;
+        path += n + 1;
+    }
+}
+
 static int transfer_command(int sock, char *line)
 {
     char *rest;
@@ -186,16 +201,14 @@ static int transfer_command(int sock, char *line)
     if (gid_text == NULL || first == NULL || second == NULL ||
         strtok_r(NULL, " \t\n", &rest) != NULL || parse_decimal(gid_text, &gid) < 0 ||
         gid == 0 || gid > INT_MAX) {
-        fputs("Usage: put <gid> <local_path> <remote_name> or get <gid> <remote_name> <local_path>\n",
+        fputs("Usage: put <gid> <local_path> <remote_path> or get <gid> <remote_path> <local_path>\n",
               stderr);
         return 0;
     }
 
     const char *remote = upload ? second : first;
-    size_t length = strspn(remote, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
-    if (length == 0 || length > 64 || remote[length] != '\0' ||
-        strcmp(remote, ".") == 0 || strcmp(remote, "..") == 0) {
-        fputs("Invalid remote file name.\n", stderr);
+    if (!valid_remote_path(remote)) {
+        fputs("Invalid remote path.\n", stderr);
         return 0;
     }
     if (upload) return put_file(sock, (int)gid, first, remote);
