@@ -19,4 +19,6 @@ int persistence_add_invite(int gid, int uid);
 int persistence_answer_invite(int gid, int uid, int accept);
 int group_restore_invite(int gid, int uid);
 
+int persistence_remove_member(int gid, int uid);
+
 #endif

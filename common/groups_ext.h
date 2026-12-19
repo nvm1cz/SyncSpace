@@ -12,4 +12,7 @@ int group_invite(int owner, int gid, int uid);
 int group_list_invites(int uid, int *out, int capacity);
 int group_answer_invite(int uid, int gid, int accept);
 
+int group_leave(int uid, int gid);
+int group_kick(int owner, int gid, int uid);
+
 #endif

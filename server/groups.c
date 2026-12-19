@@ -458,3 +458,37 @@ int group_restore_invite(int gid, int uid)
     return 0;
 }
 #endif
+
+static int remove_member(int actor, int gid, int uid, int kick)
+{
+    if (actor <= 0 || gid <= 0 || uid <= 0) return SS_ERR_INVALID;
+
+    pthread_mutex_lock(&group_lock);
+    int role = role_locked(actor, gid);
+    int index = find_pair(members, member_count, uid, gid);
+    int result = 0;
+    if (role < 0) result = SS_ERR_NOT_FOUND;
+    else if (kick && (role != 2 || actor == uid)) result = GROUP_FORBIDDEN;
+    else if (!kick && role != 1) result = GROUP_FORBIDDEN;
+    else if (index < 0) result = SS_ERR_NOT_FOUND;
+#ifdef SYNCSPACE_PERSISTENT
+    else if (persistence_remove_member(gid, uid) != 0) result = SS_ERR_IO;
+#endif
+    if (result == 0) {
+        for (int i = index; i < member_count - 1; i++)
+            members[i] = members[i + 1];
+        member_count--;
+    }
+    pthread_mutex_unlock(&group_lock);
+    return result;
+}
+
+int group_leave(int uid, int gid)
+{
+    return remove_member(uid, gid, uid, 0);
+}
+
+int group_kick(int owner, int gid, int uid)
+{
+    return remove_member(owner, gid, uid, 1);
+}

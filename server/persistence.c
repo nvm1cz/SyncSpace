@@ -271,3 +271,12 @@ int persistence_answer_invite(int gid, int uid, int accept)
     pthread_mutex_unlock(&database_lock);
     return ok ? 0 : -1;
 }
+
+int persistence_remove_member(int gid, int uid)
+{
+    pthread_mutex_lock(&database_lock);
+    int ok = step_pair("DELETE FROM members WHERE group_id=?1 AND user_id=?2",
+                       gid, uid) == 0 && sqlite3_changes(database) == 1;
+    pthread_mutex_unlock(&database_lock);
+    return ok ? 0 : -1;
+}

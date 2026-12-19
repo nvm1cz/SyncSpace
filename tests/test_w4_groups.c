@@ -26,7 +26,9 @@ int main(int argc, char **argv)
         int ids[2];
         assert(group_list_invites(3, ids, 2) == 1 && ids[0] == 2);
         assert(group_list_invites(2, ids, 2) == 0);
-        assert(group_role(2, 1) == 1);
+        assert(group_role(2, 1) == 0);
+        assert(group_role(2, 2) == 1);
+        assert(group_role(3, 1) == 0);
         puts("W4 RESTART PASS");
         return 0;
     }
@@ -76,6 +78,25 @@ int main(int argc, char **argv)
     assert(cmd_list_invites(sock, 2) == 0);
     check(peer, "OK|INVITES|0\n");
     check(peer, "END\n");
+
+    assert(group_approve_join(1, 1, 3) == 0);
+    assert(group_invite(1, 2, 2) == 0);
+    assert(group_answer_invite(2, 2, 1) == 0);
+    assert(cmd_leave_group(sock, 1, 1) == 0);
+    check(peer, "ERR|FORBIDDEN\n");
+    assert(group_kick(1, 1, 1) == GROUP_FORBIDDEN);
+    assert(cmd_kick(sock, 2, 1, 3) == 0);
+    check(peer, "ERR|FORBIDDEN\n");
+    assert(cmd_kick(sock, 1, 1, 2) == 0);
+    check(peer, "OK|KICK\n");
+    assert(group_kick(1, 1, 2) == SS_ERR_NOT_FOUND);
+    assert(cmd_list_members(sock, 2, 1) == 0);
+    check(peer, "ERR|FORBIDDEN\n");
+    assert(group_role(2, 2) == 1);
+    assert(cmd_leave_group(sock, 3, 1) == 0);
+    check(peer, "OK|LEAVE_GROUP\n");
+    assert(group_role(3, 1) == 0);
+    assert(group_role(1, 1) == 2);
 
     close(sock);
     close(peer);

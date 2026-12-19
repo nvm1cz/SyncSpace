@@ -162,3 +162,17 @@ int cmd_reject_invite(int sock, int uid, int gid)
     int rc = group_answer_invite(uid, gid, 0);
     return rc < 0 ? group_error(sock, rc) : reply(sock, "OK|REJECT_INVITE\n");
 }
+
+int cmd_leave_group(int sock, int uid, int gid)
+{
+    if (uid <= 0) return reply(sock, SS_AUTH_REQUIRED);
+    int rc = group_leave(uid, gid);
+    return rc < 0 ? group_error(sock, rc) : reply(sock, "OK|LEAVE_GROUP\n");
+}
+
+int cmd_kick(int sock, int uid, int gid, int target_uid)
+{
+    if (uid <= 0) return reply(sock, SS_AUTH_REQUIRED);
+    int rc = group_kick(uid, gid, target_uid);
+    return rc < 0 ? group_error(sock, rc) : reply(sock, "OK|KICK\n");
+}

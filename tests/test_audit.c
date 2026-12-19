@@ -1,4 +1,5 @@
 #define _DARWIN_C_SOURCE 1
+#define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
 #include "audit.h"
 #include "commands_audit.h"
@@ -40,8 +41,18 @@ static void check_error(int uid, int gid, const char *expected)
     close(pair[1]);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--write") == 0) {
+        assert(audit_init() == 0);
+        assert(audit_record(1, 1, "UPLOAD", "draft.txt") == 0);
+        assert(audit_record(2, 2, "DELETE", "other.txt") == 0);
+        assert(audit_record(1, 1, "RENAME", "draft.txt:final.txt") == 0);
+        return 0;
+    }
+
+    char *program = realpath(argv[0], NULL);
+    assert(program != NULL);
     char directory[] = "/tmp/syncspace-audit-XXXXXX";
     assert(mkdtemp(directory) != NULL);
     assert(chdir(directory) == 0);
@@ -52,17 +63,14 @@ int main(void)
     assert(sqlite3_open("storage/syncspace.db", &initial) == SQLITE_OK);
     assert(sqlite3_close(initial) == SQLITE_OK);
 
-    /* A child process writes events and exits, simulating a server restart. */
+    /* Start SQLite in a fresh process, including on macOS. */
     pid_t pid = fork();
     assert(pid >= 0);
     if (pid == 0) {
-        if (audit_init() != 0 ||
-            audit_record(1, 1, "UPLOAD", "draft.txt") != 0 ||
-            audit_record(2, 2, "DELETE", "other.txt") != 0 ||
-            audit_record(1, 1, "RENAME", "draft.txt:final.txt") != 0)
-            _exit(1);
-        _exit(0);
+        execl(program, program, "--write", (char *)NULL);
+        _exit(127);
     }
+    free(program);
     int status;
     assert(waitpid(pid, &status, 0) == pid);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);

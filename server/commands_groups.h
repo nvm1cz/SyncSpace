@@ -13,4 +13,7 @@ int cmd_list_invites(int sock, int uid);
 int cmd_accept_invite(int sock, int uid, int gid);
 int cmd_reject_invite(int sock, int uid, int gid);
 
+int cmd_leave_group(int sock, int uid, int gid);
+int cmd_kick(int sock, int uid, int gid, int target_uid);
+
 #endif
