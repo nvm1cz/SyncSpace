@@ -1,14 +1,20 @@
 #include "commands_storage.h"
 #include "api.h"
+#include "audit.h"
 #include "net.h"
 #include "transfer.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
 #define MAX_LIST_ITEMS 256
+
+/* Serialize name checks, mutations and their audit order across clients.
+ * Never hold this mutex during socket I/O or streaming. */
+static pthread_mutex_t mutation_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int send_line(int sock, const char *line)
 {
@@ -71,7 +77,9 @@ int cmd_mkdir(int sock, int uid, int gid, const char *name)
         return 0;
     }
 
+    pthread_mutex_lock(&mutation_lock);
     int rc = storage_mkdir(gid, name);
+    pthread_mutex_unlock(&mutation_lock);
     if (rc == 0) {
         return send_line(sock, "OK|MKDIR\n");
     }
@@ -180,7 +188,12 @@ int cmd_upload(int sock, int uid, int gid, const char *name,
         return -1;
     }
 
+    pthread_mutex_lock(&mutation_lock);
     rc = transfer_commit_temp(part_path, dest_path);
+#ifdef SYNCSPACE_PERSISTENT
+    if (rc == 0 && audit_record(uid, gid, "UPLOAD", name) != 0) rc = SS_ERR_IO;
+#endif
+    pthread_mutex_unlock(&mutation_lock);
     if (rc != 0) {
         if (rc == SS_ERR_EXISTS) {
             return send_line(sock, "ERR|EXISTS\n");
@@ -251,7 +264,16 @@ int cmd_rename(int sock, int uid, int gid, const char *old_name,
         return 0;
     }
 
+    pthread_mutex_lock(&mutation_lock);
     int rc = storage_rename(gid, old_name, new_name);
+#ifdef SYNCSPACE_PERSISTENT
+    if (rc == 0) {
+        char target[64 + 1 + 64 + 1];
+        snprintf(target, sizeof(target), "%s:%s", old_name, new_name);
+        if (audit_record(uid, gid, "RENAME", target) != 0) rc = SS_ERR_IO;
+    }
+#endif
+    pthread_mutex_unlock(&mutation_lock);
     if (rc == 0) {
         return send_line(sock, "OK|RENAME\n");
     }
@@ -277,7 +299,12 @@ int cmd_delete(int sock, int uid, int gid, const char *name)
         return 0;
     }
 
+    pthread_mutex_lock(&mutation_lock);
     int rc = storage_delete(gid, name);
+#ifdef SYNCSPACE_PERSISTENT
+    if (rc == 0 && audit_record(uid, gid, "DELETE", name) != 0) rc = SS_ERR_IO;
+#endif
+    pthread_mutex_unlock(&mutation_lock);
     if (rc == 0) {
         return send_line(sock, "OK|DELETE\n");
     }

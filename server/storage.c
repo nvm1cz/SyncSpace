@@ -227,9 +227,10 @@ int storage_rename(int group_id, const char *old_name, const char *new_name)
     }
 
     struct stat st;
-    if (stat(group_path, &st) != 0) {
+    if (lstat(group_path, &st) != 0) {
         return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
     }
+    if (S_ISLNK(st.st_mode)) return SS_ERR_INVALID;
     if (!S_ISDIR(st.st_mode)) {
         return SS_ERR_IO;
     }
@@ -259,6 +260,7 @@ int storage_rename(int group_id, const char *old_name, const char *new_name)
 
     struct stat new_st;
     if (lstat(new_path, &new_st) == 0) {
+        if (S_ISLNK(new_st.st_mode)) return SS_ERR_INVALID;
         return SS_ERR_EXISTS;
     }
     if (errno != ENOENT) {
@@ -295,9 +297,10 @@ int storage_delete(int group_id, const char *name)
     }
 
     struct stat st;
-    if (stat(group_path, &st) != 0) {
+    if (lstat(group_path, &st) != 0) {
         return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
     }
+    if (S_ISLNK(st.st_mode)) return SS_ERR_INVALID;
     if (!S_ISDIR(st.st_mode)) {
         return SS_ERR_IO;
     }

@@ -54,6 +54,7 @@ static int receive_list(int sock, const char *header)
         {"OK|REQUESTS|", "REQUEST|"},
         {"OK|MEMBERS|", "MEMBER|"},
         {"OK|FILES|", "ITEM|"},
+        {"OK|LOGS|", "LOG|"},
     };
 
     for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
