@@ -1,3 +1,4 @@
+#include "groups_ext.h"
 #include "../common/api.h"
 #ifdef SYNCSPACE_PERSISTENT
 #include "persistence.h"
@@ -24,10 +25,10 @@ typedef struct {
 static JoinRequest requests[1000];
 static int request_count = 0;
 
-typedef struct {
-    int user_id;
-    int group_id;
-} GroupMember;
+static JoinRequest invites[1000];
+static int invite_count = 0;
+
+typedef JoinRequest GroupMember;
 
 static GroupMember members[1000];
 static int member_count = 0;
@@ -110,43 +111,27 @@ int group_create(int owner_id, const char *name)
 }
 
 
-int group_role(int user_id, int group_id)
+static int find_pair(const JoinRequest *list, int count, int uid, int gid)
 {
-    pthread_mutex_lock(&group_lock);
-
-    for (int i = 0; i < group_count; i++)
-    {
-        if (groups[i].id == group_id)
-        {
-            int role = 0;
-
-            if (groups[i].owner_id == user_id)
-            {
-                role = 2;
-            }
-            else
-            {
-                for (int j = 0; j < member_count; j++)
-                {
-                    if (members[j].group_id == group_id &&
-                        members[j].user_id == user_id)
-                    {
-                        role = 1;
-                        break;
-                    }
-                }
-            }
-
-            pthread_mutex_unlock(&group_lock);
-            return role;
-        }
-    }
-
-    pthread_mutex_unlock(&group_lock);
+    for (int i = 0; i < count; i++)
+        if (list[i].user_id == uid && list[i].group_id == gid) return i;
     return -1;
 }
 
+static int role_locked(int uid, int gid)
+{
+    if (gid <= 0 || gid > group_count) return -1;
+    if (groups[gid - 1].owner_id == uid) return 2;
+    return find_pair(members, member_count, uid, gid) >= 0 ? 1 : 0;
+}
 
+int group_role(int user_id, int group_id)
+{
+    pthread_mutex_lock(&group_lock);
+    int role = role_locked(user_id, group_id);
+    pthread_mutex_unlock(&group_lock);
+    return role;
+}
 
 int group_list(int user_id, GroupInfo *out, int capacity)
 {
@@ -159,21 +144,7 @@ int group_list(int user_id, GroupInfo *out, int capacity)
 
     for (int i = 0; i < group_count; i++)
     {
-        int role = (groups[i].owner_id == user_id) ? 2 : 0;
-
-        if (role == 0)
-        {
-            for (int j = 0; j < member_count; j++)
-            {
-                if (members[j].group_id == groups[i].id &&
-                    members[j].user_id == user_id)
-                {
-                    role = 1;
-                    break;
-                }
-            }
-        }
-
+        int role = role_locked(user_id, groups[i].id);
         if (role == 0) continue;
 
         if (count >= capacity)
@@ -199,47 +170,11 @@ int group_request_join(int user_id, int group_id)
 
     pthread_mutex_lock(&group_lock);
 
-    int found = 0;
-
-    for (int i = 0; i < group_count; i++)
-    {
-        if (groups[i].id == group_id)
-        {
-            found = 1;
-
-            if (groups[i].owner_id == user_id)
-            {
-                pthread_mutex_unlock(&group_lock);
-                return SS_ERR_EXISTS;
-            }
-
-            break;
-        }
-    }
-
-    if (!found)
-    {
+    int role = role_locked(user_id, group_id);
+    if (role != 0 || find_pair(requests, request_count, user_id, group_id) >= 0 ||
+        find_pair(invites, invite_count, user_id, group_id) >= 0) {
         pthread_mutex_unlock(&group_lock);
-        return SS_ERR_INVALID;
-    }
-    for (int i = 0; i < member_count; i++)
-    {
-        if (members[i].user_id == user_id &&
-            members[i].group_id == group_id)
-        {
-            pthread_mutex_unlock(&group_lock);
-            return SS_ERR_EXISTS;
-        }
-    }
-    
-    for (int i = 0; i < request_count; i++)
-    {
-        if (requests[i].user_id == user_id &&
-            requests[i].group_id == group_id)
-        {
-            pthread_mutex_unlock(&group_lock);
-            return SS_ERR_EXISTS;
-        }
+        return role < 0 ? SS_ERR_INVALID : SS_ERR_EXISTS;
     }
 
     if (request_count >= 1000)
@@ -448,6 +383,78 @@ int group_restore_request(int group_id, int user_id)
     requests[request_count].group_id = group_id;
     requests[request_count].user_id = user_id;
     request_count++;
+    return 0;
+}
+#endif
+
+int group_invite(int owner, int gid, int uid)
+{
+    if (owner <= 0 || gid <= 0 || uid <= 0) return SS_ERR_INVALID;
+
+    pthread_mutex_lock(&group_lock);
+    int result = 0;
+    if (gid > group_count) result = SS_ERR_NOT_FOUND;
+    else if (role_locked(owner, gid) != 2) result = GROUP_FORBIDDEN;
+    else if (role_locked(uid, gid) != 0 ||
+             find_pair(invites, invite_count, uid, gid) >= 0 ||
+             find_pair(requests, request_count, uid, gid) >= 0)
+        result = SS_ERR_EXISTS;
+    else if (invite_count >= 1000) result = SS_ERR_FULL;
+    else {
+#ifdef SYNCSPACE_PERSISTENT
+        result = persistence_add_invite(gid, uid);
+#endif
+        if (result == 0) invites[invite_count++] = (JoinRequest){uid, gid};
+    }
+    pthread_mutex_unlock(&group_lock);
+    return result;
+}
+
+int group_list_invites(int uid, int *out, int capacity)
+{
+    if (uid <= 0 || !out || capacity <= 0) return SS_ERR_INVALID;
+    pthread_mutex_lock(&group_lock);
+    int count = 0;
+    for (int i = 0; i < invite_count; i++) {
+        if (invites[i].user_id != uid) continue;
+        if (count == capacity) {
+            pthread_mutex_unlock(&group_lock);
+            return SS_ERR_FULL;
+        }
+        out[count++] = invites[i].group_id;
+    }
+    pthread_mutex_unlock(&group_lock);
+    return count;
+}
+
+int group_answer_invite(int uid, int gid, int accept)
+{
+    if (uid <= 0 || gid <= 0 || (accept != 0 && accept != 1)) return SS_ERR_INVALID;
+
+    pthread_mutex_lock(&group_lock);
+    int index = find_pair(invites, invite_count, uid, gid);
+    int result = 0;
+    if (index < 0) result = SS_ERR_NOT_FOUND;
+    else if (accept && member_count >= 1000) result = SS_ERR_FULL;
+#ifdef SYNCSPACE_PERSISTENT
+    else if (persistence_answer_invite(gid, uid, accept) != 0) result = SS_ERR_IO;
+#endif
+    if (result == 0) {
+        if (accept) members[member_count++] = invites[index];
+        for (int i = index; i < invite_count - 1; i++)
+            invites[i] = invites[i + 1];
+        invite_count--;
+    }
+    pthread_mutex_unlock(&group_lock);
+    return result;
+}
+
+#ifdef SYNCSPACE_PERSISTENT
+int group_restore_invite(int gid, int uid)
+{
+    if (uid <= 0 || role_locked(uid, gid) != 0 || invite_count >= 1000 ||
+        find_pair(requests, request_count, uid, gid) >= 0) return -1;
+    invites[invite_count++] = (JoinRequest){uid, gid};
     return 0;
 }
 #endif

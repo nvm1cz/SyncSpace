@@ -14,6 +14,8 @@ static int reply(int sock, const char *line)
 static int group_error(int sock, int code)
 {
     switch (code) {
+        case GROUP_FORBIDDEN: return reply(sock, "ERR|FORBIDDEN\n");
+        case SS_ERR_NOT_FOUND: return reply(sock, "ERR|NOT_FOUND\n");
         case SS_ERR_EXISTS: return reply(sock, "ERR|EXISTS\n");
         case SS_ERR_FULL: return reply(sock, "ERR|FULL\n");
         case SS_ERR_INVALID: return reply(sock, SS_BAD_REQUEST);
@@ -121,4 +123,42 @@ int cmd_list_members(int sock, int uid, int gid)
         if (reply(sock, line) < 0) return -1;
     }
     return reply(sock, "END\n");
+}
+
+int cmd_invite(int sock, int uid, int gid, int target_uid)
+{
+    if (uid <= 0) return reply(sock, SS_AUTH_REQUIRED);
+    int rc = group_invite(uid, gid, target_uid);
+    return rc < 0 ? group_error(sock, rc) : reply(sock, "OK|INVITE\n");
+}
+
+int cmd_list_invites(int sock, int uid)
+{
+    if (uid <= 0) return reply(sock, SS_AUTH_REQUIRED);
+    int ids[100];
+    int count = group_list_invites(uid, ids, 100);
+    if (count < 0) return group_error(sock, count);
+
+    char line[64];
+    snprintf(line, sizeof(line), "OK|INVITES|%d\n", count);
+    if (reply(sock, line) < 0) return -1;
+    for (int i = 0; i < count; i++) {
+        snprintf(line, sizeof(line), "INVITE|%d\n", ids[i]);
+        if (reply(sock, line) < 0) return -1;
+    }
+    return reply(sock, "END\n");
+}
+
+int cmd_accept_invite(int sock, int uid, int gid)
+{
+    if (uid <= 0) return reply(sock, SS_AUTH_REQUIRED);
+    int rc = group_answer_invite(uid, gid, 1);
+    return rc < 0 ? group_error(sock, rc) : reply(sock, "OK|ACCEPT_INVITE\n");
+}
+
+int cmd_reject_invite(int sock, int uid, int gid)
+{
+    if (uid <= 0) return reply(sock, SS_AUTH_REQUIRED);
+    int rc = group_answer_invite(uid, gid, 0);
+    return rc < 0 ? group_error(sock, rc) : reply(sock, "OK|REJECT_INVITE\n");
 }

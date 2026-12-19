@@ -15,4 +15,8 @@ int group_restore(int id, int owner_id, const char *name);
 int group_restore_member(int group_id, int user_id);
 int group_restore_request(int group_id, int user_id);
 
+int persistence_add_invite(int gid, int uid);
+int persistence_answer_invite(int gid, int uid, int accept);
+int group_restore_invite(int gid, int uid);
+
 #endif

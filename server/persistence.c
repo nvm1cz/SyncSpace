@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "api.h"
 #include "persistence.h"
 
 #include <sqlite3.h>
@@ -161,6 +162,11 @@ static int restore_request(sqlite3_stmt *s)
                                  sqlite3_column_int(s, 1));
 }
 
+static int restore_invite(sqlite3_stmt *s)
+{
+    return group_restore_invite(sqlite3_column_int(s, 0), sqlite3_column_int(s, 1));
+}
+
 static int restore_table(const char *query, restore_row callback)
 {
     sqlite3_stmt *statement = NULL;
@@ -220,10 +226,15 @@ int persistence_init(void)
                  "group_id INTEGER NOT NULL REFERENCES groups(id),"
                  "user_id INTEGER NOT NULL REFERENCES accounts(id),"
                  "PRIMARY KEY(group_id,user_id))") != 0 ||
+        exec_sql("CREATE TABLE IF NOT EXISTS invites ("
+                 "group_id INTEGER NOT NULL REFERENCES groups(id),"
+                 "user_id INTEGER NOT NULL REFERENCES accounts(id),"
+                 "PRIMARY KEY(group_id,user_id))") != 0 ||
         restore_table("SELECT id,username,password FROM accounts ORDER BY id", restore_account) != 0 ||
         restore_table("SELECT id,owner_id,name FROM groups ORDER BY id", restore_group) != 0 ||
         restore_table("SELECT group_id,user_id FROM members ORDER BY rowid", restore_member) != 0 ||
-        restore_table("SELECT group_id,user_id FROM join_requests ORDER BY rowid", restore_request) != 0) {
+        restore_table("SELECT group_id,user_id FROM join_requests ORDER BY rowid", restore_request) != 0 ||
+        restore_table("SELECT group_id,user_id FROM invites ORDER BY rowid", restore_invite) != 0) {
         fputs("SyncSpace: failed to restore consistent database and group files\n", stderr);
         sqlite3_close(database);
         database = NULL;
@@ -231,4 +242,32 @@ int persistence_init(void)
     }
     puts("SyncSpace: SQLite state restored from storage/syncspace.db");
     return 0;
+}
+
+int persistence_add_invite(int gid, int uid)
+{
+    pthread_mutex_lock(&database_lock);
+    int result = step_pair("INSERT INTO invites(group_id,user_id) "
+                           "SELECT ?1,id FROM accounts WHERE id=?2", gid, uid);
+    if (result != 0) result = SS_ERR_IO;
+    else if (sqlite3_changes(database) == 0) result = SS_ERR_NOT_FOUND;
+    pthread_mutex_unlock(&database_lock);
+    return result;
+}
+
+int persistence_answer_invite(int gid, int uid, int accept)
+{
+    pthread_mutex_lock(&database_lock);
+    int ok = exec_sql("BEGIN IMMEDIATE") == 0;
+    if (ok) {
+        ok = step_pair("DELETE FROM invites WHERE group_id=?1 AND user_id=?2",
+                       gid, uid) == 0 && sqlite3_changes(database) == 1;
+        if (ok && accept)
+            ok = step_pair("INSERT INTO members(group_id,user_id) VALUES(?1,?2)",
+                           gid, uid) == 0;
+        if (ok) ok = exec_sql("COMMIT") == 0;
+        if (!ok) exec_sql("ROLLBACK");
+    }
+    pthread_mutex_unlock(&database_lock);
+    return ok ? 0 : -1;
 }
