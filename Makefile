@@ -104,3 +104,33 @@ test-e2e: test-connection
 
 clean:
 	rm -rf build
+
+.PHONY: test-extra test-c coverage load-test
+test: test-extra
+test-c: test-week4 test-auth test-groups test-storage test-transfer test-week3 test-storage3 test-extra
+test-extra: build/check_client build/check_io build/check_disk | test-restore
+	$(run_isolated)
+
+build/check_client: tests/check_client.c client/main.c $(NET) $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(NET) -pthread -o $@
+
+build/check_server: tests/check_server.c $(SERVER) $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSYNCSPACE_STORAGE_W4 -DSYNCSPACE_PERSISTENT $< $(filter-out server/main.c,$(SERVER)) -pthread -lsqlite3 -o $@
+
+build/check_io: tests/check_io.c $(TRANSFER) $(STORAGE) $(NET) tests/mocks/mock_groups.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -pthread -o $@
+
+build/check_disk: tests/check_disk.c server/storage.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@
+
+coverage:
+	python3 -B tests/coverage_report.py
+
+load-test: all
+	python3 -B tests/load_test.py
+
+.PHONY: test-restore
+test-restore: build/check_server
+	@set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; cd "$$d"; \
+	"$(CURDIR)/build/check_server"; "$(CURDIR)/build/check_server" restore; \
+	"$(CURDIR)/build/check_server" address; "$(CURDIR)/build/check_server" invalid
