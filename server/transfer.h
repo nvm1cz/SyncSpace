@@ -15,9 +15,18 @@
 int transfer_validate_filename(const char *name);
 
 /*
+ * Validate a relative path inside a group:
+ * - 1..64 ASCII characters including '/'
+ * - Non-empty components separated by single '/'
+ * - Each component passes transfer_validate_filename()
+ * Returns 1 if valid, 0 if invalid.
+ */
+int transfer_validate_relpath(const char *rel);
+
+/*
  * Build physical destination and temporary (.part) paths inside
  * storage/groups/<group_id>/.
- * Returns 0 on success, SS_ERR_INVALID on invalid group_id or filename.
+ * Returns 0 on success, SS_ERR_INVALID on invalid group_id or relative path.
  */
 int transfer_build_paths(int group_id, const char *name,
                          char *dest_path, size_t dest_cap,

@@ -93,11 +93,13 @@ static void test_pre_ready_rejections(int gid)
     assert(cmd_upload(sv[0], 3, gid, "file.bin", 10) == 0);
     assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
 
-    // Invalid filenames
+    // Invalid paths -> ERR|BAD_REQUEST; missing parent -> ERR|NOT_FOUND
     assert(cmd_upload(sv[0], 1, gid, "../escape.bin", 10) == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
-    assert(cmd_upload(sv[0], 1, gid, "sub/file.bin", 10) == 0);
+    assert(cmd_upload(sv[0], 1, gid, "sub//file.bin", 10) == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+    assert(cmd_upload(sv[0], 1, gid, "sub/file.bin", 10) == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
     assert(cmd_upload(sv[0], 1, gid, "bad.part", 10) == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
 
@@ -207,6 +209,21 @@ static void test_upload_multichunk_and_partial_socket(int gid)
     }
     assert_recv_line_eq(sv[1], "END\n");
 
+    // Upload into an existing nested directory
+    assert(storage_mkdir(gid, "docs") == 0);
+    {
+        const unsigned char nested_data[] = "NestedUploadOK";
+        UploadTask nested_task = {sv[0], 2, gid, "docs/nested.txt", sizeof(nested_data) - 1, -99};
+        pthread_t nth;
+        assert(pthread_create(&nth, NULL, upload_server_thread, &nested_task) == 0);
+        assert_recv_line_eq(sv[1], "READY\n");
+        assert(send_all(sv[1], nested_data, sizeof(nested_data) - 1) == 0);
+        assert_recv_line_eq(sv[1], "OK|UPLOAD\n");
+        pthread_join(nth, NULL);
+        assert(nested_task.result == 0);
+        assert_file_matches_bytes(gid, "docs/nested.txt", nested_data, sizeof(nested_data) - 1);
+    }
+
     free(payload);
     close(sv[0]);
     close(sv[1]);
@@ -215,11 +232,13 @@ static void test_upload_multichunk_and_partial_socket(int gid)
 static void cleanup_group(int gid)
 {
     char path[512];
-    const char *files[] = {"empty.txt", "binary_257.bin", "multi_65543.dat"};
-    for (size_t i = 0; i < 3; i++) {
+    const char *files[] = {"empty.txt", "binary_257.bin", "multi_65543.dat", "docs/nested.txt"};
+    for (size_t i = 0; i < 4; i++) {
         snprintf(path, sizeof(path), "storage/groups/%d/%s", gid, files[i]);
         unlink(path);
     }
+    snprintf(path, sizeof(path), "storage/groups/%d/docs", gid);
+    rmdir(path);
     snprintf(path, sizeof(path), "storage/groups/%d", gid);
     rmdir(path);
 }

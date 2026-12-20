@@ -93,9 +93,30 @@ static void test_storage_rename_unit(int gid)
     // 6. Symlink rejection -> SS_ERR_INVALID
     assert(symlink("final.txt", sym_path) == 0);
     assert(storage_rename(gid, "link.txt", "renamed_link.txt") == SS_ERR_INVALID);
-    // Target cannot overwrite an existing symlink either -> SS_ERR_EXISTS
-    assert(storage_rename(gid, "final.txt", "link.txt") == SS_ERR_EXISTS);
+    // Target cannot be a symlink either -> SS_ERR_INVALID
+    assert(storage_rename(gid, "final.txt", "link.txt") == SS_ERR_INVALID);
     unlink(sym_path);
+
+    // 7. Nested paths: existing parent succeeds, missing parent -> SS_ERR_NOT_FOUND,
+    //    symlink parent -> SS_ERR_INVALID
+    assert(storage_mkdir(gid, "nested") == 0);
+    char nested_src[512];
+    char nested_dst[512];
+    snprintf(nested_src, sizeof(nested_src), "storage/groups/%d/nested/a.txt", gid);
+    snprintf(nested_dst, sizeof(nested_dst), "storage/groups/%d/nested/b.txt", gid);
+    create_dummy_file(nested_src, "NestedData");
+    assert(storage_rename(gid, "nested/a.txt", "nested/b.txt") == 0);
+    assert(lstat(nested_src, &st) != 0);
+    assert_file_content(nested_dst, "NestedData");
+    assert(storage_rename(gid, "missing_dir/a.txt", "missing_dir/b.txt") == SS_ERR_NOT_FOUND);
+
+    char sym_dir[512];
+    snprintf(sym_dir, sizeof(sym_dir), "storage/groups/%d/symdir", gid);
+    assert(symlink("nested", sym_dir) == 0);
+    assert(storage_rename(gid, "symdir/b.txt", "symdir/c.txt") == SS_ERR_INVALID);
+    unlink(sym_dir);
+    assert(storage_delete(gid, "nested/b.txt") == 0);
+    assert(storage_delete(gid, "nested") == 0);
 }
 
 static void test_storage_delete_unit(int gid)
@@ -154,8 +175,11 @@ static void test_storage_delete_unit(int gid)
     assert(storage_delete(gid, ".") == SS_ERR_INVALID);
     assert(storage_delete(gid, "..") == SS_ERR_INVALID);
     assert(storage_delete(gid, "../outside") == SS_ERR_INVALID);
-    assert(storage_delete(gid, "a/b") == SS_ERR_INVALID);
+    assert(storage_delete(gid, "a//b") == SS_ERR_INVALID);
+    assert(storage_delete(gid, "/abs") == SS_ERR_INVALID);
+    assert(storage_delete(gid, "a/b") == SS_ERR_NOT_FOUND);
     assert(storage_delete(gid, "file.part") == SS_ERR_INVALID);
+    assert(storage_delete(gid, "a.part/file.txt") == SS_ERR_INVALID);
 
     // Cleanup remaining file and group directory
     assert(storage_delete(gid, "other.txt") == 0);

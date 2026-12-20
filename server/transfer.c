@@ -44,11 +44,87 @@ int transfer_validate_filename(const char *name)
     return 1;
 }
 
+int transfer_validate_relpath(const char *rel)
+{
+    if (rel == NULL) {
+        return 0;
+    }
+    size_t len = strlen(rel);
+    if (len < 1 || len > 64) {
+        return 0;
+    }
+    if (rel[0] == '/' || rel[len - 1] == '/') {
+        return 0;
+    }
+
+    const char *p = rel;
+    while (*p != '\0') {
+        const char *slash = strchr(p, '/');
+        size_t clen = slash ? (size_t)(slash - p) : strlen(p);
+        if (clen < 1 || clen > 64) {
+            return 0;
+        }
+        char comp[65];
+        memcpy(comp, p, clen);
+        comp[clen] = '\0';
+        if (!transfer_validate_filename(comp)) {
+            return 0;
+        }
+        if (slash == NULL) {
+            break;
+        }
+        p = slash + 1;
+    }
+
+    return 1;
+}
+
+static int verify_group_and_parents(int group_id, const char *rel)
+{
+    char group_dir[512];
+    int glen = snprintf(group_dir, sizeof(group_dir), "%s/%d",
+                        GROUPS_DIR, group_id);
+    if (glen < 0 || (size_t)glen >= sizeof(group_dir)) {
+        return SS_ERR_INVALID;
+    }
+
+    struct stat st;
+    if (lstat(group_dir, &st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        return SS_ERR_INVALID;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return SS_ERR_IO;
+    }
+
+    const char *slash = strchr(rel, '/');
+    while (slash != NULL) {
+        size_t prefix_len = (size_t)(slash - rel);
+        char parent_dir[1024];
+        int plen = snprintf(parent_dir, sizeof(parent_dir), "%s/%.*s",
+                            group_dir, (int)prefix_len, rel);
+        if (plen < 0 || (size_t)plen >= sizeof(parent_dir)) {
+            return SS_ERR_INVALID;
+        }
+        if (lstat(parent_dir, &st) != 0) {
+            return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+        }
+        if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
+        slash = strchr(slash + 1, '/');
+    }
+
+    return 0;
+}
+
 int transfer_build_paths(int group_id, const char *name,
                          char *dest_path, size_t dest_cap,
                          char *part_path, size_t part_cap)
 {
-    if (group_id <= 0 || !transfer_validate_filename(name)) {
+    if (group_id <= 0 || !transfer_validate_relpath(name)) {
         return SS_ERR_INVALID;
     }
 
@@ -88,20 +164,17 @@ int transfer_open_temp(int group_id, const char *name,
         return rc;
     }
 
-    char group_dir[512];
-    int glen = snprintf(group_dir, sizeof(group_dir), "%s/%d",
-                        GROUPS_DIR, group_id);
-    if (glen < 0 || (size_t)glen >= sizeof(group_dir)) {
-        return SS_ERR_INVALID;
-    }
-
-    struct stat st;
-    if (lstat(group_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        return SS_ERR_IO;
+    rc = verify_group_and_parents(group_id, name);
+    if (rc != 0) {
+        return rc;
     }
 
     // Refuse overwriting any existing file, directory, or symlink
+    struct stat st;
     if (lstat(dest_path, &st) == 0) {
+        if (S_ISLNK(st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
         return SS_ERR_EXISTS;
     }
     if (errno != ENOENT) {
@@ -116,6 +189,9 @@ int transfer_open_temp(int group_id, const char *name,
     if (fd < 0) {
         if (errno == EEXIST) {
             return SS_ERR_EXISTS;
+        }
+        if (errno == ENOENT) {
+            return SS_ERR_NOT_FOUND;
         }
         return SS_ERR_IO;
     }
@@ -138,6 +214,9 @@ int transfer_commit_temp(const char *part_path, const char *dest_path)
 
     if (lstat(dest_path, &st) == 0) {
         unlink(part_path);
+        if (S_ISLNK(st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
         return SS_ERR_EXISTS;
     }
 
@@ -182,9 +261,14 @@ int transfer_open_download(int group_id, const char *name,
         return rc;
     }
 
+    rc = verify_group_and_parents(group_id, name);
+    if (rc != 0) {
+        return rc;
+    }
+
     struct stat lst;
     if (lstat(dest_path, &lst) != 0) {
-        return SS_ERR_IO;
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
     }
     if (S_ISLNK(lst.st_mode) || !S_ISREG(lst.st_mode)) {
         return SS_ERR_INVALID;
@@ -196,7 +280,7 @@ int transfer_open_download(int group_id, const char *name,
 #endif
     int fd = open(dest_path, flags);
     if (fd < 0) {
-        return SS_ERR_IO;
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
     }
 
     struct stat fst;

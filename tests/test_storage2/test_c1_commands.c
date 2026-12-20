@@ -84,11 +84,16 @@ static void test_mkdir_and_list_files(int gid)
     assert(cmd_mkdir(sv[0], 1, gid, "docs") == 0);
     assert_recv_line_eq(sv[1], "ERR|EXISTS\n");
 
-    // Invalid folder names -> ERR|BAD_REQUEST
+    // Invalid folder names -> ERR|BAD_REQUEST; missing parent -> ERR|NOT_FOUND
     assert(cmd_mkdir(sv[0], 1, gid, "../escape") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
-    assert(cmd_mkdir(sv[0], 1, gid, "bad/name") == 0);
+    assert(cmd_mkdir(sv[0], 1, gid, "bad//name") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+    assert(cmd_mkdir(sv[0], 1, gid, "bad/name") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+    // Existing parent allows nested subfolder creation -> OK|MKDIR
+    assert(cmd_mkdir(sv[0], 1, gid, "docs/sub") == 0);
+    assert_recv_line_eq(sv[1], "OK|MKDIR\n");
 
     // Create a regular file inside the group root to verify ITEM|F vs ITEM|D
     char file_path[512];
@@ -118,8 +123,15 @@ static void test_mkdir_and_list_files(int gid)
     assert(saw_docs && saw_notes);
     assert_recv_line_eq(sv[1], "END\n");
 
-    // Invalid relative path for LIST_FILES in Week 2 -> ERR|BAD_REQUEST
+    // Nested LIST_FILES on existing directory returns only immediate children
     assert(cmd_list_files(sv[0], 1, gid, "docs") == 0);
+    assert_recv_line_eq(sv[1], "OK|FILES|1\n");
+    assert_recv_line_eq(sv[1], "ITEM|D|sub|0\n");
+    assert_recv_line_eq(sv[1], "END\n");
+    // Missing directory -> ERR|NOT_FOUND; regular file or traversal -> ERR|BAD_REQUEST
+    assert(cmd_list_files(sv[0], 1, gid, "missing") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+    assert(cmd_list_files(sv[0], 1, gid, "notes.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
     assert(cmd_list_files(sv[0], 1, gid, "../") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
@@ -130,6 +142,8 @@ static void test_mkdir_and_list_files(int gid)
     // Cleanup test files
     unlink(file_path);
     char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "storage/groups/%d/docs/sub", gid);
+    rmdir(dir_path);
     snprintf(dir_path, sizeof(dir_path), "storage/groups/%d/docs", gid);
     rmdir(dir_path);
     snprintf(dir_path, sizeof(dir_path), "storage/groups/%d", gid);

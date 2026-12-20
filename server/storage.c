@@ -47,7 +47,7 @@ static int has_part_suffix(const char *name)
     return (len >= 5 && strcmp(name + len - 5, ".part") == 0);
 }
 
-// Validate folder/file name: 1-64 chars [A-Za-z0-9._-], reject ., .., and *.part
+// Validate single path component: 1-64 chars [A-Za-z0-9._-], reject ., .., and *.part
 static int validate_name(const char *name)
 {
     if (name == NULL) {
@@ -70,6 +70,113 @@ static int validate_name(const char *name)
         }
     }
     return 1;
+}
+
+// Validate relative path inside group: 1-64 ASCII chars including '/',
+// non-empty components separated by single '/', each passing validate_name().
+static int validate_relpath(const char *rel)
+{
+    if (rel == NULL) {
+        return 0;
+    }
+    size_t len = strlen(rel);
+    if (len < 1 || len > 64) {
+        return 0;
+    }
+    if (rel[0] == '/' || rel[len - 1] == '/') {
+        return 0;
+    }
+
+    const char *p = rel;
+    while (*p != '\0') {
+        const char *slash = strchr(p, '/');
+        size_t clen = slash ? (size_t)(slash - p) : strlen(p);
+        if (clen < 1 || clen > 64) {
+            return 0;
+        }
+        char comp[65];
+        memcpy(comp, p, clen);
+        comp[clen] = '\0';
+        if (!validate_name(comp)) {
+            return 0;
+        }
+        if (slash == NULL) {
+            break;
+        }
+        p = slash + 1;
+    }
+
+    return 1;
+}
+
+// Check whether two relative paths share the exact same parent directory
+static int same_parent_dir(const char *a, const char *b)
+{
+    const char *sa = strrchr(a, '/');
+    const char *sb = strrchr(b, '/');
+    if ((sa == NULL) != (sb == NULL)) {
+        return 0;
+    }
+    if (sa == NULL) {
+        return 1;
+    }
+    size_t pa = (size_t)(sa - a);
+    size_t pb = (size_t)(sb - b);
+    return (pa == pb) && (strncmp(a, b, pa) == 0);
+}
+
+// Verify group root and every parent component of `rel` with lstat():
+// - Rejects symlinks at group root or any parent component -> SS_ERR_INVALID
+// - Rejects non-directory parent -> SS_ERR_INVALID
+// - Never auto-creates missing parents -> SS_ERR_NOT_FOUND
+static int resolve_group_path(int group_id, const char *rel,
+                              char *full_path, size_t full_cap)
+{
+    if (group_id <= 0 || !validate_relpath(rel)) {
+        return SS_ERR_INVALID;
+    }
+
+    char group_path[512];
+    int len = snprintf(group_path, sizeof(group_path), "%s/%d", GROUPS_DIR, group_id);
+    if (len < 0 || (size_t)len >= sizeof(group_path)) {
+        return SS_ERR_INVALID;
+    }
+
+    struct stat st;
+    if (lstat(group_path, &st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        return SS_ERR_INVALID;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return SS_ERR_IO;
+    }
+
+    // Walk every parent component before the final '/'
+    const char *slash = strchr(rel, '/');
+    while (slash != NULL) {
+        size_t prefix_len = (size_t)(slash - rel);
+        char parent_path[1024];
+        int plen = snprintf(parent_path, sizeof(parent_path), "%s/%.*s",
+                            group_path, (int)prefix_len, rel);
+        if (plen < 0 || (size_t)plen >= sizeof(parent_path)) {
+            return SS_ERR_INVALID;
+        }
+        if (lstat(parent_path, &st) != 0) {
+            return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+        }
+        if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
+        slash = strchr(slash + 1, '/');
+    }
+
+    int flen = snprintf(full_path, full_cap, "%s/%s", group_path, rel);
+    if (flen < 0 || (size_t)flen >= full_cap) {
+        return SS_ERR_INVALID;
+    }
+    return 0;
 }
 
 // Create group root directory: storage/groups/<group_id>
@@ -104,38 +211,32 @@ int storage_create_group(int group_id)
     return 0;
 }
 
-// Create a direct subfolder under group root: storage/groups/<group_id>/<rel>
+// Create a subfolder under group root (parent must already exist): storage/groups/<group_id>/<rel>
 int storage_mkdir(int group_id, const char *rel)
 {
-    if (group_id <= 0 || rel == NULL) {
-        return SS_ERR_INVALID;
+    char path[1024];
+    int rc = resolve_group_path(group_id, rel, path, sizeof(path));
+    if (rc != 0) {
+        return rc;
     }
-
-    if (!validate_name(rel)) {
-        return SS_ERR_INVALID;
-    }
-
-    char group_path[512];
-    snprintf(group_path, sizeof(group_path), "%s/%d", GROUPS_DIR, group_id);
 
     struct stat st;
-    if (stat(group_path, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        return SS_ERR_IO;
-    }
-
-    char path[1024];
-    int len = snprintf(path, sizeof(path), "%s/%s", group_path, rel);
-    if (len < 0 || (size_t)len >= sizeof(path)) {
-        return SS_ERR_INVALID;
-    }
-
-    if (stat(path, &st) == 0) {
+    if (lstat(path, &st) == 0) {
+        if (S_ISLNK(st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
         return SS_ERR_EXISTS;
+    }
+    if (errno != ENOENT) {
+        return SS_ERR_IO;
     }
 
     if (mkdir(path, 0755) != 0) {
         if (errno == EEXIST) {
             return SS_ERR_EXISTS;
+        }
+        if (errno == ENOENT) {
+            return SS_ERR_NOT_FOUND;
         }
         return SS_ERR_IO;
     }
@@ -143,23 +244,45 @@ int storage_mkdir(int group_id, const char *rel)
     return 0;
 }
 
-// List items in group root directory (rel must be "." in Week 1)
+// List immediate items in group root (".") or an existing nested directory
 int storage_list(int group_id, const char *rel, FileInfo *out, int capacity)
 {
     if (group_id <= 0 || rel == NULL || out == NULL || capacity <= 0) {
         return SS_ERR_INVALID;
     }
 
-    if (strcmp(rel, ".") != 0) {
-        return SS_ERR_INVALID;
+    char dir_path[1024];
+    struct stat dir_st;
+    if (strcmp(rel, ".") == 0) {
+        int len = snprintf(dir_path, sizeof(dir_path), "%s/%d", GROUPS_DIR, group_id);
+        if (len < 0 || (size_t)len >= sizeof(dir_path)) {
+            return SS_ERR_INVALID;
+        }
+        if (lstat(dir_path, &dir_st) != 0) {
+            return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+        }
+        if (S_ISLNK(dir_st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
+        if (!S_ISDIR(dir_st.st_mode)) {
+            return SS_ERR_IO;
+        }
+    } else {
+        int rc = resolve_group_path(group_id, rel, dir_path, sizeof(dir_path));
+        if (rc != 0) {
+            return rc;
+        }
+        if (lstat(dir_path, &dir_st) != 0) {
+            return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+        }
+        if (S_ISLNK(dir_st.st_mode) || !S_ISDIR(dir_st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
     }
-
-    char dir_path[512];
-    snprintf(dir_path, sizeof(dir_path), "%s/%d", GROUPS_DIR, group_id);
 
     DIR *dir = opendir(dir_path);
     if (!dir) {
-        return SS_ERR_INVALID;
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
     }
 
     int count = 0;
@@ -178,7 +301,7 @@ int storage_list(int group_id, const char *rel, FileInfo *out, int capacity)
             return SS_ERR_FULL;
         }
 
-        char item_path[1024];
+        char item_path[1280];
         int len = snprintf(item_path, sizeof(item_path), "%s/%s", dir_path, entry->d_name);
         if (len < 0 || (size_t)len >= sizeof(item_path)) {
             continue;
@@ -213,32 +336,26 @@ int storage_list(int group_id, const char *rel, FileInfo *out, int capacity)
     return count;
 }
 
-// Rename a file or directory directly under group root: storage/groups/<group_id>/
+// Rename a file or directory within the same parent directory inside group storage
 int storage_rename(int group_id, const char *old_name, const char *new_name)
 {
-    if (group_id <= 0 || !validate_name(old_name) || !validate_name(new_name)) {
+    if (group_id <= 0 || !validate_relpath(old_name) || !validate_relpath(new_name)) {
         return SS_ERR_INVALID;
     }
-
-    char group_path[512];
-    int len = snprintf(group_path, sizeof(group_path), "%s/%d", GROUPS_DIR, group_id);
-    if (len < 0 || (size_t)len >= sizeof(group_path)) {
+    if (!same_parent_dir(old_name, new_name)) {
         return SS_ERR_INVALID;
-    }
-
-    struct stat st;
-    if (lstat(group_path, &st) != 0) {
-        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
-    }
-    if (S_ISLNK(st.st_mode)) return SS_ERR_INVALID;
-    if (!S_ISDIR(st.st_mode)) {
-        return SS_ERR_IO;
     }
 
     char old_path[1024];
-    len = snprintf(old_path, sizeof(old_path), "%s/%s", group_path, old_name);
-    if (len < 0 || (size_t)len >= sizeof(old_path)) {
-        return SS_ERR_INVALID;
+    int rc = resolve_group_path(group_id, old_name, old_path, sizeof(old_path));
+    if (rc != 0) {
+        return rc;
+    }
+
+    char new_path[1024];
+    rc = resolve_group_path(group_id, new_name, new_path, sizeof(new_path));
+    if (rc != 0) {
+        return rc;
     }
 
     struct stat old_st;
@@ -249,12 +366,6 @@ int storage_rename(int group_id, const char *old_name, const char *new_name)
         return SS_ERR_INVALID;
     }
     if (!S_ISREG(old_st.st_mode) && !S_ISDIR(old_st.st_mode)) {
-        return SS_ERR_INVALID;
-    }
-
-    char new_path[1024];
-    len = snprintf(new_path, sizeof(new_path), "%s/%s", group_path, new_name);
-    if (len < 0 || (size_t)len >= sizeof(new_path)) {
         return SS_ERR_INVALID;
     }
 
@@ -283,32 +394,13 @@ int storage_rename(int group_id, const char *old_name, const char *new_name)
     return 0;
 }
 
-// Delete a file or an empty directory directly under group root: storage/groups/<group_id>/
+// Delete a file or an empty directory inside group storage
 int storage_delete(int group_id, const char *name)
 {
-    if (group_id <= 0 || !validate_name(name)) {
-        return SS_ERR_INVALID;
-    }
-
-    char group_path[512];
-    int len = snprintf(group_path, sizeof(group_path), "%s/%d", GROUPS_DIR, group_id);
-    if (len < 0 || (size_t)len >= sizeof(group_path)) {
-        return SS_ERR_INVALID;
-    }
-
-    struct stat st;
-    if (lstat(group_path, &st) != 0) {
-        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
-    }
-    if (S_ISLNK(st.st_mode)) return SS_ERR_INVALID;
-    if (!S_ISDIR(st.st_mode)) {
-        return SS_ERR_IO;
-    }
-
     char target_path[1024];
-    len = snprintf(target_path, sizeof(target_path), "%s/%s", group_path, name);
-    if (len < 0 || (size_t)len >= sizeof(target_path)) {
-        return SS_ERR_INVALID;
+    int rc = resolve_group_path(group_id, name, target_path, sizeof(target_path));
+    if (rc != 0) {
+        return rc;
     }
 
     struct stat target_st;

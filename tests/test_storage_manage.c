@@ -124,7 +124,8 @@ static void test_storage_layer_unit(int gid)
     assert(storage_rename(gid, "final.txt", "temp.part") == SS_ERR_INVALID);
     assert(storage_delete(0, "final.txt") == SS_ERR_INVALID);
     assert(storage_delete(gid, "../outside") == SS_ERR_INVALID);
-    assert(storage_delete(gid, "a/b") == SS_ERR_INVALID);
+    assert(storage_delete(gid, "a//b") == SS_ERR_INVALID);
+    assert(storage_delete(gid, "a/b") == SS_ERR_NOT_FOUND);
     assert(storage_delete(gid, "temp.part") == SS_ERR_INVALID);
 
     // 5. Symlink rejection -> SS_ERR_INVALID

@@ -43,7 +43,7 @@ int audit_record(int uid, int gid, const char *action, const char *target)
 
     size_t n = strlen(target);
     if (n == 0 || n >= 132 ||
-        strspn(target, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:") != n)
+        strspn(target, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:/") != n)
         return -1;
 
     pthread_mutex_lock(&audit_lock);
