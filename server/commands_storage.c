@@ -86,6 +86,9 @@ int cmd_mkdir(int sock, int uid, int gid, const char *name)
     if (rc == SS_ERR_EXISTS) {
         return send_line(sock, "ERR|EXISTS\n");
     }
+    if (rc == SS_ERR_NOT_FOUND) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
     if (rc == SS_ERR_INVALID) {
         return send_line(sock, "ERR|BAD_REQUEST\n");
     }
@@ -102,15 +105,17 @@ int cmd_list_files(int sock, int uid, int gid, const char *rel)
         return 0;
     }
 
-    if (rel == NULL || strcmp(rel, ".") != 0) {
-        return send_line(sock, "ERR|BAD_REQUEST\n");
-    }
-
     FileInfo items[MAX_LIST_ITEMS];
     int n = storage_list(gid, rel, items, MAX_LIST_ITEMS);
     if (n < 0) {
         if (n == SS_ERR_INVALID) {
             return send_line(sock, "ERR|BAD_REQUEST\n");
+        }
+        if (n == SS_ERR_NOT_FOUND) {
+            return send_line(sock, "ERR|NOT_FOUND\n");
+        }
+        if (n == SS_ERR_FULL) {
+            return send_line(sock, "ERR|FULL\n");
         }
         return send_line(sock, "ERR|IO\n");
     }
@@ -152,7 +157,7 @@ int cmd_upload(int sock, int uid, int gid, const char *name,
         return 0;
     }
 
-    if (!transfer_validate_filename(name)) {
+    if (!transfer_validate_relpath(name)) {
         return send_line(sock, "ERR|BAD_REQUEST\n");
     }
 
@@ -165,6 +170,9 @@ int cmd_upload(int sock, int uid, int gid, const char *name,
     if (rc != 0) {
         if (rc == SS_ERR_EXISTS) {
             return send_line(sock, "ERR|EXISTS\n");
+        }
+        if (rc == SS_ERR_NOT_FOUND) {
+            return send_line(sock, "ERR|NOT_FOUND\n");
         }
         if (rc == SS_ERR_INVALID) {
             return send_line(sock, "ERR|BAD_REQUEST\n");
@@ -198,6 +206,9 @@ int cmd_upload(int sock, int uid, int gid, const char *name,
         if (rc == SS_ERR_EXISTS) {
             return send_line(sock, "ERR|EXISTS\n");
         }
+        if (rc == SS_ERR_INVALID) {
+            return send_line(sock, "ERR|BAD_REQUEST\n");
+        }
         return send_line(sock, "ERR|IO\n");
     }
 
@@ -214,7 +225,7 @@ int cmd_download(int sock, int uid, int gid, const char *name)
         return 0;
     }
 
-    if (!transfer_validate_filename(name)) {
+    if (!transfer_validate_relpath(name)) {
         return send_line(sock, "ERR|BAD_REQUEST\n");
     }
 
@@ -226,7 +237,7 @@ int cmd_download(int sock, int uid, int gid, const char *name)
         if (rc == SS_ERR_INVALID) {
             return send_line(sock, "ERR|BAD_REQUEST\n");
         }
-        if (errno == ENOENT) {
+        if (rc == SS_ERR_NOT_FOUND || errno == ENOENT) {
             return send_line(sock, "ERR|NOT_FOUND\n");
         }
         return send_line(sock, "ERR|IO\n");
@@ -316,6 +327,82 @@ int cmd_delete(int sock, int uid, int gid, const char *name)
     }
     if (rc == SS_ERR_NOT_EMPTY) {
         return send_line(sock, "ERR|NOT_EMPTY\n");
+    }
+    return send_line(sock, "ERR|IO\n");
+}
+
+int cmd_copy(int sock, int uid, int gid, const char *src, const char *dst)
+{
+    int passed = 0;
+    if (check_group_owner(sock, uid, gid, &passed) < 0) {
+        return -1;
+    }
+    if (!passed) {
+        return 0;
+    }
+
+    pthread_mutex_lock(&mutation_lock);
+    int rc = storage_copy(gid, src, dst);
+#ifdef SYNCSPACE_PERSISTENT
+    if (rc == 0) {
+        char target[64 + 1 + 64 + 1];
+        snprintf(target, sizeof(target), "%s:%s", src, dst);
+        if (audit_record(uid, gid, "COPY", target) != 0) rc = SS_ERR_IO;
+    }
+#endif
+    pthread_mutex_unlock(&mutation_lock);
+    if (rc == 0) {
+        return send_line(sock, "OK|COPY\n");
+    }
+    if (rc == SS_ERR_INVALID) {
+        return send_line(sock, "ERR|BAD_REQUEST\n");
+    }
+    if (rc == SS_ERR_NOT_FOUND) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
+    if (rc == SS_ERR_EXISTS) {
+        return send_line(sock, "ERR|EXISTS\n");
+    }
+    if (rc == SS_ERR_FULL) {
+        return send_line(sock, "ERR|FULL\n");
+    }
+    return send_line(sock, "ERR|IO\n");
+}
+
+int cmd_move(int sock, int uid, int gid, const char *src, const char *dst)
+{
+    int passed = 0;
+    if (check_group_owner(sock, uid, gid, &passed) < 0) {
+        return -1;
+    }
+    if (!passed) {
+        return 0;
+    }
+
+    pthread_mutex_lock(&mutation_lock);
+    int rc = storage_move(gid, src, dst);
+#ifdef SYNCSPACE_PERSISTENT
+    if (rc == 0) {
+        char target[64 + 1 + 64 + 1];
+        snprintf(target, sizeof(target), "%s:%s", src, dst);
+        if (audit_record(uid, gid, "MOVE", target) != 0) rc = SS_ERR_IO;
+    }
+#endif
+    pthread_mutex_unlock(&mutation_lock);
+    if (rc == 0) {
+        return send_line(sock, "OK|MOVE\n");
+    }
+    if (rc == SS_ERR_INVALID) {
+        return send_line(sock, "ERR|BAD_REQUEST\n");
+    }
+    if (rc == SS_ERR_NOT_FOUND) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
+    if (rc == SS_ERR_EXISTS) {
+        return send_line(sock, "ERR|EXISTS\n");
+    }
+    if (rc == SS_ERR_FULL) {
+        return send_line(sock, "ERR|FULL\n");
     }
     return send_line(sock, "ERR|IO\n");
 }

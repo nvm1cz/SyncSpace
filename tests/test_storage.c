@@ -36,8 +36,14 @@ static void test_path_safety(void)
     assert(storage_mkdir(gid, ".") == SS_ERR_INVALID);
     assert(storage_mkdir(gid, "..") == SS_ERR_INVALID);
 
-    // Reject invalid characters: slash, backslash, pipe, space, and reserved .part suffix
-    assert(storage_mkdir(gid, "a/b") == SS_ERR_INVALID);
+    // Reject invalid characters / malformed nested paths / reserved .part suffix
+    assert(storage_mkdir(gid, "a/b") == SS_ERR_NOT_FOUND); // missing parent must not auto-create
+    assert(storage_mkdir(gid, "a//b") == SS_ERR_INVALID);
+    assert(storage_mkdir(gid, "a/") == SS_ERR_INVALID);
+    assert(storage_mkdir(gid, "a/./b") == SS_ERR_INVALID);
+    assert(storage_mkdir(gid, "a/../b") == SS_ERR_INVALID);
+    assert(storage_mkdir(gid, "x.part/y") == SS_ERR_INVALID);
+    assert(storage_mkdir(gid, "a/b.part") == SS_ERR_INVALID);
     assert(storage_mkdir(gid, "a\\b") == SS_ERR_INVALID);
     assert(storage_mkdir(gid, "bad|name") == SS_ERR_INVALID);
     assert(storage_mkdir(gid, "bad name") == SS_ERR_INVALID);
@@ -116,9 +122,26 @@ static void test_listing_and_capacity(void)
     }
     assert(found_docs && found_subdir && found_file);
 
-    // Reject non-root rel in Week 1
-    assert(storage_list(gid, "docs", items, 10) == SS_ERR_INVALID);
+    // Nested directory listing (existing parent vs missing parent vs non-directory)
+    assert(storage_list(gid, "docs", items, 10) == 0);
+    assert(storage_mkdir(gid, "docs/sub") == 0);
+    assert(storage_mkdir(gid, "docs/sub/deep") == 0);
+    // LIST_FILES returns only immediate children of docs ("sub", not "deep")
+    n = storage_list(gid, "docs", items, 10);
+    assert(n == 1);
+    assert(strcmp(items[0].name, "sub") == 0 && items[0].is_dir == 1);
+    assert(storage_list(gid, "missing_dir", items, 10) == SS_ERR_NOT_FOUND);
+    assert(storage_list(gid, "test.txt", items, 10) == SS_ERR_INVALID);
+    assert(storage_mkdir(gid, "test.txt/child") == SS_ERR_INVALID);
     assert(storage_list(gid, NULL, items, 10) == SS_ERR_INVALID);
+
+    // Reject symlink parent directory
+    char sym_dir[512];
+    snprintf(sym_dir, sizeof(sym_dir), "storage/groups/%d/symdocs", gid);
+    assert(symlink("docs", sym_dir) == 0);
+    assert(storage_list(gid, "symdocs", items, 10) == SS_ERR_INVALID);
+    assert(storage_mkdir(gid, "symdocs/evil") == SS_ERR_INVALID);
+    unlink(sym_dir);
 
     // Capacity overflow and invalid parameters
     assert(storage_list(gid, ".", items, 2) == SS_ERR_FULL); // 3 items > capacity 2

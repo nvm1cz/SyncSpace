@@ -119,6 +119,78 @@ static void test_end_to_end_storage_workflow(int gid)
     assert_recv_line_eq(sv[1], "OK|FILES|0\n");
     assert_recv_line_eq(sv[1], "END\n");
 
+    // 7. Week 4 nested workflow: MKDIR -> UPLOAD (0B + >64KiB) -> COPY -> MOVE -> DOWNLOAD
+    assert(cmd_mkdir(sv[0], 2, gid, "docs") == 0);
+    assert_recv_line_eq(sv[1], "OK|MKDIR\n");
+
+    UploadTask up_zero = {sv[0], 2, gid, "docs/empty.bin", 0, -99};
+    assert(pthread_create(&up_th, NULL, upload_server_thread, &up_zero) == 0);
+    assert_recv_line_eq(sv[1], "READY\n");
+    assert_recv_line_eq(sv[1], "OK|UPLOAD\n");
+    pthread_join(up_th, NULL);
+    assert(up_zero.result == 0);
+
+    const size_t large_sz = 65536 + 512;
+    unsigned char *large_buf = malloc(large_sz);
+    assert(large_buf != NULL);
+    for (size_t i = 0; i < large_sz; i++) {
+        large_buf[i] = (unsigned char)((i * 19 + 5) & 0xFF);
+    }
+
+    UploadTask up_large = {sv[0], 2, gid, "docs/big.bin", large_sz, -99};
+    assert(pthread_create(&up_th, NULL, upload_server_thread, &up_large) == 0);
+    assert_recv_line_eq(sv[1], "READY\n");
+    assert(send_all(sv[1], large_buf, large_sz) == 0);
+    assert_recv_line_eq(sv[1], "OK|UPLOAD\n");
+    pthread_join(up_th, NULL);
+    assert(up_large.result == 0);
+
+    // Regular member cannot COPY or MOVE -> ERR|FORBIDDEN
+    assert(cmd_copy(sv[0], 2, gid, "docs", "backup") == 0);
+    assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
+    assert(cmd_move(sv[0], 2, gid, "docs/big.bin", "big.bin") == 0);
+    assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
+
+    // Owner copies docs -> backup, then moves backup/big.bin -> moved.bin
+    assert(cmd_copy(sv[0], 1, gid, "docs", "backup") == 0);
+    assert_recv_line_eq(sv[1], "OK|COPY\n");
+    assert(cmd_move(sv[0], 1, gid, "backup/big.bin", "moved.bin") == 0);
+    assert_recv_line_eq(sv[1], "OK|MOVE\n");
+
+    // Moved source is gone; original in docs and destination moved.bin both match byte-for-byte
+    assert(cmd_download(sv[0], 1, gid, "backup/big.bin") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+
+    unsigned char *dl_buf = malloc(large_sz);
+    assert(dl_buf != NULL);
+    const char *check_paths[2] = {"docs/big.bin", "moved.bin"};
+    for (int i = 0; i < 2; i++) {
+        DownloadTask dl_big = {sv[0], 1, gid, check_paths[i], -99};
+        assert(pthread_create(&dl_th, NULL, download_server_thread, &dl_big) == 0);
+        snprintf(expected_header, sizeof(expected_header), "FILE|%zu\n", large_sz);
+        assert_recv_line_eq(sv[1], expected_header);
+        assert(recv_exact(sv[1], dl_buf, large_sz) == 1);
+        assert(memcmp(dl_buf, large_buf, large_sz) == 0);
+        pthread_join(dl_th, NULL);
+        assert(dl_big.result == 0);
+    }
+    free(dl_buf);
+    free(large_buf);
+
+    // Clean up nested workflow items
+    assert(cmd_delete(sv[0], 1, gid, "moved.bin") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "backup/empty.bin") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "backup") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "docs/empty.bin") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "docs/big.bin") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "docs") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+
     close(sv[0]);
     close(sv[1]);
 }

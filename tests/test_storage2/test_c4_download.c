@@ -85,11 +85,13 @@ static void test_download_error_cases(int gid)
     assert(cmd_download(sv[0], 2, gid, "missing.bin") == 0);
     assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
 
-    // Invalid filenames / path traversal / .part
+    // Invalid paths -> ERR|BAD_REQUEST; missing parent -> ERR|NOT_FOUND
     assert(cmd_download(sv[0], 2, gid, "../secret.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
-    assert(cmd_download(sv[0], 2, gid, "sub/file.txt") == 0);
+    assert(cmd_download(sv[0], 2, gid, "sub//file.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+    assert(cmd_download(sv[0], 2, gid, "sub/file.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
     assert(cmd_download(sv[0], 2, gid, "temp.part") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
 
@@ -97,6 +99,19 @@ static void test_download_error_cases(int gid)
     assert(storage_mkdir(gid, "folder_only") == 0);
     assert(cmd_download(sv[0], 2, gid, "folder_only") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+
+    // Download regular file inside an existing subfolder
+    const unsigned char sub_payload[] = "Subfile123";
+    write_group_file(gid, "folder_only/sub.txt", sub_payload, sizeof(sub_payload) - 1);
+    DownloadTask sub_task = {sv[0], 2, gid, "folder_only/sub.txt", -99};
+    pthread_t sth;
+    assert(pthread_create(&sth, NULL, download_server_thread, &sub_task) == 0);
+    assert_recv_line_eq(sv[1], "FILE|10\n");
+    unsigned char sub_recv[10];
+    assert(recv_exact(sv[1], sub_recv, sizeof(sub_recv)) == 1);
+    assert(memcmp(sub_recv, sub_payload, sizeof(sub_recv)) == 0);
+    pthread_join(sth, NULL);
+    assert(sub_task.result == 0);
 
     close(sv[0]);
     close(sv[1]);
@@ -202,8 +217,8 @@ static void test_download_multichunk_65543_bytes(int gid)
 static void cleanup_group(int gid)
 {
     char path[512];
-    const char *files[] = {"empty.dat", "binary_257.bin", "large_65543.bin"};
-    for (size_t i = 0; i < 3; i++) {
+    const char *files[] = {"empty.dat", "binary_257.bin", "large_65543.bin", "folder_only/sub.txt"};
+    for (size_t i = 0; i < 4; i++) {
         snprintf(path, sizeof(path), "storage/groups/%d/%s", gid, files[i]);
         unlink(path);
     }

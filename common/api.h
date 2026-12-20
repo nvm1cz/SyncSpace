@@ -33,6 +33,8 @@ int storage_list(int group_id, const char *rel,
 int storage_mkdir(int group_id, const char *rel);
 int storage_rename(int group_id, const char *old_name, const char *new_name);
 int storage_delete(int group_id, const char *name);
+int storage_move(int group_id, const char *src, const char *dst);
+int storage_copy(int group_id, const char *src, const char *dst);
  
 #endif
 

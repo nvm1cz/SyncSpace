@@ -43,6 +43,36 @@ static void test_filename_validation(void)
     // Reserved .part extension must be rejected for both upload & mkdir
     assert(transfer_validate_filename("upload.part") == 0);
     assert(transfer_validate_filename(".part") == 0);
+
+    // Separate nested relative path validation (1..64 chars including '/')
+    assert(transfer_validate_relpath("report.pdf") == 1);
+    assert(transfer_validate_relpath("docs/a.txt") == 1);
+    assert(transfer_validate_relpath("a/b/c_1-2.dat") == 1);
+    char max_rel[65];
+    max_rel[0] = 'a';
+    max_rel[1] = '/';
+    memset(max_rel + 2, 'b', 62);
+    max_rel[64] = '\0';
+    assert(transfer_validate_relpath(max_rel) == 1);
+
+    char over_rel[66];
+    over_rel[0] = 'a';
+    over_rel[1] = '/';
+    memset(over_rel + 2, 'b', 63);
+    over_rel[65] = '\0';
+    assert(transfer_validate_relpath(over_rel) == 0);
+
+    assert(transfer_validate_relpath(NULL) == 0);
+    assert(transfer_validate_relpath("") == 0);
+    assert(transfer_validate_relpath("/a") == 0);
+    assert(transfer_validate_relpath("a/") == 0);
+    assert(transfer_validate_relpath("a//b") == 0);
+    assert(transfer_validate_relpath(".") == 0);
+    assert(transfer_validate_relpath("..") == 0);
+    assert(transfer_validate_relpath("a/./b") == 0);
+    assert(transfer_validate_relpath("a/../b") == 0);
+    assert(transfer_validate_relpath("x.part/y") == 0);
+    assert(transfer_validate_relpath("a/b.part") == 0);
 }
 
 static void test_temp_file_and_atomic_no_overwrite(int gid)
@@ -145,12 +175,27 @@ static void test_symlink_and_directory_rejection(int gid)
         assert(transfer_open_download(gid, "evil_link.txt", &fd, &size) == SS_ERR_INVALID);
         assert(fd == -1);
 
-        // transfer_open_temp must refuse to overwrite a symlink of the same name
+        // transfer_open_temp must reject a symlink destination with SS_ERR_INVALID
         char dest[1024], part[1024];
         assert(transfer_open_temp(gid, "evil_link.txt", &fd,
                                   dest, sizeof(dest),
-                                  part, sizeof(part)) == SS_ERR_EXISTS);
+                                  part, sizeof(part)) == SS_ERR_INVALID);
         unlink(link_path);
+    }
+
+    // Missing parent directory -> SS_ERR_NOT_FOUND; symlink parent -> SS_ERR_INVALID
+    char dest[1024], part[1024];
+    assert(transfer_open_temp(gid, "missing_parent/a.bin", &fd,
+                              dest, sizeof(dest),
+                              part, sizeof(part)) == SS_ERR_NOT_FOUND);
+    char sym_dir[512];
+    snprintf(sym_dir, sizeof(sym_dir), "storage/groups/%d/symparent", gid);
+    if (symlink("subdir", sym_dir) == 0) {
+        assert(transfer_open_temp(gid, "symparent/a.bin", &fd,
+                                  dest, sizeof(dest),
+                                  part, sizeof(part)) == SS_ERR_INVALID);
+        assert(transfer_open_download(gid, "symparent/a.bin", &fd, &size) == SS_ERR_INVALID);
+        unlink(sym_dir);
     }
 
     // Valid regular file download open must succeed
