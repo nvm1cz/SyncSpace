@@ -39,7 +39,8 @@ int audit_record(int uid, int gid, const char *action, const char *target)
 {
     if (uid <= 0 || gid <= 0 || action == NULL || target == NULL) return -1;
     if (strcmp(action, "UPLOAD") != 0 && strcmp(action, "RENAME") != 0 &&
-        strcmp(action, "DELETE") != 0) return -1;
+        strcmp(action, "DELETE") != 0 && strcmp(action, "COPY") != 0 &&
+        strcmp(action, "MOVE") != 0) return -1;
 
     size_t n = strlen(target);
     if (n == 0 || n >= 132 ||

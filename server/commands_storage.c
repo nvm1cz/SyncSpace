@@ -330,3 +330,79 @@ int cmd_delete(int sock, int uid, int gid, const char *name)
     }
     return send_line(sock, "ERR|IO\n");
 }
+
+int cmd_copy(int sock, int uid, int gid, const char *src, const char *dst)
+{
+    int passed = 0;
+    if (check_group_owner(sock, uid, gid, &passed) < 0) {
+        return -1;
+    }
+    if (!passed) {
+        return 0;
+    }
+
+    pthread_mutex_lock(&mutation_lock);
+    int rc = storage_copy(gid, src, dst);
+#ifdef SYNCSPACE_PERSISTENT
+    if (rc == 0) {
+        char target[64 + 1 + 64 + 1];
+        snprintf(target, sizeof(target), "%s:%s", src, dst);
+        if (audit_record(uid, gid, "COPY", target) != 0) rc = SS_ERR_IO;
+    }
+#endif
+    pthread_mutex_unlock(&mutation_lock);
+    if (rc == 0) {
+        return send_line(sock, "OK|COPY\n");
+    }
+    if (rc == SS_ERR_INVALID) {
+        return send_line(sock, "ERR|BAD_REQUEST\n");
+    }
+    if (rc == SS_ERR_NOT_FOUND) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
+    if (rc == SS_ERR_EXISTS) {
+        return send_line(sock, "ERR|EXISTS\n");
+    }
+    if (rc == SS_ERR_FULL) {
+        return send_line(sock, "ERR|FULL\n");
+    }
+    return send_line(sock, "ERR|IO\n");
+}
+
+int cmd_move(int sock, int uid, int gid, const char *src, const char *dst)
+{
+    int passed = 0;
+    if (check_group_owner(sock, uid, gid, &passed) < 0) {
+        return -1;
+    }
+    if (!passed) {
+        return 0;
+    }
+
+    pthread_mutex_lock(&mutation_lock);
+    int rc = storage_move(gid, src, dst);
+#ifdef SYNCSPACE_PERSISTENT
+    if (rc == 0) {
+        char target[64 + 1 + 64 + 1];
+        snprintf(target, sizeof(target), "%s:%s", src, dst);
+        if (audit_record(uid, gid, "MOVE", target) != 0) rc = SS_ERR_IO;
+    }
+#endif
+    pthread_mutex_unlock(&mutation_lock);
+    if (rc == 0) {
+        return send_line(sock, "OK|MOVE\n");
+    }
+    if (rc == SS_ERR_INVALID) {
+        return send_line(sock, "ERR|BAD_REQUEST\n");
+    }
+    if (rc == SS_ERR_NOT_FOUND) {
+        return send_line(sock, "ERR|NOT_FOUND\n");
+    }
+    if (rc == SS_ERR_EXISTS) {
+        return send_line(sock, "ERR|EXISTS\n");
+    }
+    if (rc == SS_ERR_FULL) {
+        return send_line(sock, "ERR|FULL\n");
+    }
+    return send_line(sock, "ERR|IO\n");
+}

@@ -9,11 +9,14 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 
 #define STORAGE_ROOT "storage"
 #define GROUPS_DIR   "storage/groups"
+#define COPY_CHUNK_SIZE 65536
+#define MAX_COPY_DEPTH  32
 
 // Create directory if it does not exist
 static int ensure_dir(const char *path)
@@ -435,4 +438,309 @@ int storage_delete(int group_id, const char *name)
     }
 
     return SS_ERR_INVALID;
+}
+
+static int is_same_or_subpath(const char *parent, const char *child)
+{
+    size_t plen = strlen(parent);
+    if (strncmp(child, parent, plen) != 0) {
+        return 0;
+    }
+    return child[plen] == '\0' || child[plen] == '/';
+}
+
+static int write_all_fd(int fd, const char *buf, size_t len)
+{
+    size_t written = 0;
+    while (written < len) {
+        ssize_t n = write(fd, buf + written, len - written);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == ENOSPC || errno == EDQUOT) {
+                return SS_ERR_FULL;
+            }
+            return SS_ERR_IO;
+        }
+        if (n == 0) {
+            return SS_ERR_IO;
+        }
+        written += (size_t)n;
+    }
+    return 0;
+}
+
+static int copy_file_internal(const char *src_path, const char *dst_path)
+{
+    int src_flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+    src_flags |= O_NOFOLLOW;
+#endif
+    int src_fd = open(src_path, src_flags);
+    if (src_fd < 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+
+    struct stat sst;
+    if (fstat(src_fd, &sst) != 0 || !S_ISREG(sst.st_mode)) {
+        close(src_fd);
+        return SS_ERR_INVALID;
+    }
+
+    int dst_flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef O_NOFOLLOW
+    dst_flags |= O_NOFOLLOW;
+#endif
+    int dst_fd = open(dst_path, dst_flags, 0644);
+    if (dst_fd < 0) {
+        int saved = errno;
+        close(src_fd);
+        if (saved == EEXIST) {
+            return SS_ERR_EXISTS;
+        }
+        if (saved == ENOSPC || saved == EDQUOT) {
+            return SS_ERR_FULL;
+        }
+        return SS_ERR_IO;
+    }
+
+    char buf[COPY_CHUNK_SIZE];
+    int rc = 0;
+    for (;;) {
+        ssize_t n = read(src_fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            rc = SS_ERR_IO;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        rc = write_all_fd(dst_fd, buf, (size_t)n);
+        if (rc != 0) {
+            break;
+        }
+    }
+
+    close(src_fd);
+    if (close(dst_fd) != 0 && rc == 0) {
+        rc = (errno == ENOSPC || errno == EDQUOT) ? SS_ERR_FULL : SS_ERR_IO;
+    }
+
+    if (rc != 0) {
+        unlink(dst_path);
+        return rc;
+    }
+    return 0;
+}
+
+static void remove_tree_cleanup(const char *path, int depth)
+{
+    if (depth > MAX_COPY_DEPTH + 4) {
+        return;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        DIR *dir = opendir(path);
+        if (dir != NULL) {
+            struct dirent *entry;
+            while ((entry = readdir(dir)) != NULL) {
+                if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+                    continue;
+                }
+                char child[1536];
+                int len = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+                if (len > 0 && (size_t)len < sizeof(child)) {
+                    remove_tree_cleanup(child, depth + 1);
+                }
+            }
+            closedir(dir);
+        }
+        rmdir(path);
+    } else {
+        unlink(path);
+    }
+}
+
+static int copy_dir_internal(const char *src_path, const char *dst_path, int depth)
+{
+    if (depth > MAX_COPY_DEPTH) {
+        return SS_ERR_INVALID;
+    }
+
+    if (mkdir(dst_path, 0755) != 0) {
+        if (errno == EEXIST) {
+            return SS_ERR_EXISTS;
+        }
+        if (errno == ENOSPC || errno == EDQUOT) {
+            return SS_ERR_FULL;
+        }
+        return SS_ERR_IO;
+    }
+
+    DIR *dir = opendir(src_path);
+    if (dir == NULL) {
+        rmdir(dst_path);
+        return SS_ERR_IO;
+    }
+
+    int rc = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+            continue;
+        }
+        if (has_part_suffix(entry->d_name)) {
+            continue;
+        }
+
+        char child_src[1536];
+        char child_dst[1536];
+        int slen = snprintf(child_src, sizeof(child_src), "%s/%s", src_path, entry->d_name);
+        int dlen = snprintf(child_dst, sizeof(child_dst), "%s/%s", dst_path, entry->d_name);
+        if (slen < 0 || (size_t)slen >= sizeof(child_src) ||
+            dlen < 0 || (size_t)dlen >= sizeof(child_dst)) {
+            rc = SS_ERR_INVALID;
+            break;
+        }
+
+        struct stat cst;
+        if (lstat(child_src, &cst) != 0) {
+            rc = SS_ERR_IO;
+            break;
+        }
+        if (S_ISLNK(cst.st_mode)) {
+            continue;
+        }
+        if (S_ISREG(cst.st_mode)) {
+            rc = copy_file_internal(child_src, child_dst);
+        } else if (S_ISDIR(cst.st_mode)) {
+            rc = copy_dir_internal(child_src, child_dst, depth + 1);
+        } else {
+            continue;
+        }
+
+        if (rc != 0) {
+            break;
+        }
+    }
+
+    closedir(dir);
+    if (rc != 0) {
+        remove_tree_cleanup(dst_path, 0);
+        return rc;
+    }
+    return 0;
+}
+
+// Move a file or directory within the same group using rename()
+int storage_move(int group_id, const char *src, const char *dst)
+{
+    if (group_id <= 0 || !validate_relpath(src) || !validate_relpath(dst)) {
+        return SS_ERR_INVALID;
+    }
+
+    char src_path[1024];
+    int rc = resolve_group_path(group_id, src, src_path, sizeof(src_path));
+    if (rc != 0) {
+        return rc;
+    }
+
+    struct stat src_st;
+    if (lstat(src_path, &src_st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (S_ISLNK(src_st.st_mode) || (!S_ISREG(src_st.st_mode) && !S_ISDIR(src_st.st_mode))) {
+        return SS_ERR_INVALID;
+    }
+
+    if (S_ISDIR(src_st.st_mode) && is_same_or_subpath(src, dst)) {
+        return SS_ERR_INVALID;
+    }
+
+    char dst_path[1024];
+    rc = resolve_group_path(group_id, dst, dst_path, sizeof(dst_path));
+    if (rc != 0) {
+        return rc;
+    }
+
+    struct stat dst_st;
+    if (lstat(dst_path, &dst_st) == 0) {
+        if (S_ISLNK(dst_st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
+        return SS_ERR_EXISTS;
+    }
+    if (errno != ENOENT) {
+        return SS_ERR_IO;
+    }
+
+    if (rename(src_path, dst_path) != 0) {
+        if (errno == ENOENT) {
+            return SS_ERR_NOT_FOUND;
+        }
+        if (errno == EEXIST || errno == ENOTEMPTY) {
+            return SS_ERR_EXISTS;
+        }
+        if (errno == EINVAL) {
+            return SS_ERR_INVALID;
+        }
+        return SS_ERR_IO;
+    }
+
+    return 0;
+}
+
+// Copy a file or directory tree within the same group (preserves source, skips symlinks and .part)
+int storage_copy(int group_id, const char *src, const char *dst)
+{
+    if (group_id <= 0 || !validate_relpath(src) || !validate_relpath(dst)) {
+        return SS_ERR_INVALID;
+    }
+
+    char src_path[1024];
+    int rc = resolve_group_path(group_id, src, src_path, sizeof(src_path));
+    if (rc != 0) {
+        return rc;
+    }
+
+    struct stat src_st;
+    if (lstat(src_path, &src_st) != 0) {
+        return (errno == ENOENT) ? SS_ERR_NOT_FOUND : SS_ERR_IO;
+    }
+    if (S_ISLNK(src_st.st_mode) || (!S_ISREG(src_st.st_mode) && !S_ISDIR(src_st.st_mode))) {
+        return SS_ERR_INVALID;
+    }
+
+    if (S_ISDIR(src_st.st_mode) && is_same_or_subpath(src, dst)) {
+        return SS_ERR_INVALID;
+    }
+
+    char dst_path[1024];
+    rc = resolve_group_path(group_id, dst, dst_path, sizeof(dst_path));
+    if (rc != 0) {
+        return rc;
+    }
+
+    struct stat dst_st;
+    if (lstat(dst_path, &dst_st) == 0) {
+        if (S_ISLNK(dst_st.st_mode)) {
+            return SS_ERR_INVALID;
+        }
+        return SS_ERR_EXISTS;
+    }
+    if (errno != ENOENT) {
+        return SS_ERR_IO;
+    }
+
+    if (S_ISREG(src_st.st_mode)) {
+        return copy_file_internal(src_path, dst_path);
+    }
+    return copy_dir_internal(src_path, dst_path, 0);
 }

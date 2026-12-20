@@ -181,8 +181,138 @@ static void test_storage_delete_unit(int gid)
     assert(storage_delete(gid, "file.part") == SS_ERR_INVALID);
     assert(storage_delete(gid, "a.part/file.txt") == SS_ERR_INVALID);
 
-    // Cleanup remaining file and group directory
+    // Cleanup remaining file
     assert(storage_delete(gid, "other.txt") == 0);
+}
+
+static void create_binary_file(const char *path, const unsigned char *data, size_t len)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp != NULL);
+    if (len > 0) {
+        assert(fwrite(data, 1, len, fp) == len);
+    }
+    fclose(fp);
+}
+
+static void assert_binary_file(const char *path, const unsigned char *expected, size_t len)
+{
+    struct stat st;
+    assert(lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+    assert((size_t)st.st_size == len);
+    FILE *fp = fopen(path, "rb");
+    assert(fp != NULL);
+    if (len > 0) {
+        unsigned char *buf = malloc(len);
+        assert(buf != NULL);
+        assert(fread(buf, 1, len, fp) == len);
+        assert(memcmp(buf, expected, len) == 0);
+        free(buf);
+    }
+    fclose(fp);
+}
+
+static void test_storage_copy_and_move_unit(int gid)
+{
+    char p1[512], p2[512], p3[512], p4[512], p5[512];
+    struct stat st;
+
+    // 1. Empty file (0 bytes): COPY preserves source, MOVE removes source
+    snprintf(p1, sizeof(p1), "storage/groups/%d/empty.bin", gid);
+    snprintf(p2, sizeof(p2), "storage/groups/%d/empty_copy.bin", gid);
+    snprintf(p3, sizeof(p3), "storage/groups/%d/empty_moved.bin", gid);
+    create_binary_file(p1, NULL, 0);
+    assert(storage_copy(gid, "empty.bin", "empty_copy.bin") == 0);
+    assert_binary_file(p1, NULL, 0);
+    assert_binary_file(p2, NULL, 0);
+    assert(storage_move(gid, "empty_copy.bin", "empty_moved.bin") == 0);
+    assert(lstat(p2, &st) != 0);
+    assert_binary_file(p3, NULL, 0);
+
+    // 2. Large binary file (> 64 KiB): COPY and MOVE preserve every byte
+    const size_t big_len = 65536 + 1029;
+    unsigned char *big = malloc(big_len);
+    assert(big != NULL);
+    for (size_t i = 0; i < big_len; i++) {
+        big[i] = (unsigned char)((i * 37 + 11) & 0xFF);
+    }
+    assert(storage_mkdir(gid, "docs") == 0);
+    assert(storage_mkdir(gid, "docs/sub") == 0);
+    snprintf(p1, sizeof(p1), "storage/groups/%d/docs/big.bin", gid);
+    snprintf(p2, sizeof(p2), "storage/groups/%d/docs/sub/note.txt", gid);
+    snprintf(p3, sizeof(p3), "storage/groups/%d/docs/temp.part", gid);
+    snprintf(p4, sizeof(p4), "storage/groups/%d/docs/sym.txt", gid);
+    create_binary_file(p1, big, big_len);
+    create_dummy_file(p2, "NestedSubfile");
+    create_dummy_file(p3, "PartialShouldSkip");
+    assert(symlink("big.bin", p4) == 0);
+
+    // 3. Recursive directory COPY skips .part and symlinks, keeps source intact
+    assert(storage_copy(gid, "docs", "backup") == 0);
+    snprintf(p5, sizeof(p5), "storage/groups/%d/backup/big.bin", gid);
+    assert_binary_file(p5, big, big_len);
+    assert_binary_file(p1, big, big_len); // source still intact
+    snprintf(p5, sizeof(p5), "storage/groups/%d/backup/sub/note.txt", gid);
+    assert_file_content(p5, "NestedSubfile");
+    snprintf(p5, sizeof(p5), "storage/groups/%d/backup/temp.part", gid);
+    assert(lstat(p5, &st) != 0); // .part must NOT be copied
+    snprintf(p5, sizeof(p5), "storage/groups/%d/backup/sym.txt", gid);
+    assert(lstat(p5, &st) != 0); // symlink must NOT be copied
+
+    // 4. Duplicate destination -> SS_ERR_EXISTS
+    assert(storage_copy(gid, "docs", "backup") == SS_ERR_EXISTS);
+    assert(storage_move(gid, "docs/big.bin", "backup/big.bin") == SS_ERR_EXISTS);
+
+    // 5. Forbid moving or copying a directory into itself or its descendant -> SS_ERR_INVALID
+    assert(storage_copy(gid, "docs", "docs") == SS_ERR_INVALID);
+    assert(storage_copy(gid, "docs", "docs/clone") == SS_ERR_INVALID);
+    assert(storage_copy(gid, "docs", "docs/sub/clone") == SS_ERR_INVALID);
+    assert(storage_move(gid, "docs", "docs") == SS_ERR_INVALID);
+    assert(storage_move(gid, "docs", "docs/inner") == SS_ERR_INVALID);
+    assert(storage_move(gid, "docs", "docs/sub/inner") == SS_ERR_INVALID);
+
+    // 6. Missing source or missing parent -> SS_ERR_NOT_FOUND
+    assert(storage_copy(gid, "missing.txt", "x.txt") == SS_ERR_NOT_FOUND);
+    assert(storage_copy(gid, "docs/big.bin", "no_parent/big.bin") == SS_ERR_NOT_FOUND);
+    assert(storage_move(gid, "missing.txt", "x.txt") == SS_ERR_NOT_FOUND);
+    assert(storage_move(gid, "docs/big.bin", "no_parent/big.bin") == SS_ERR_NOT_FOUND);
+
+    // 7. Invalid paths & symlinks -> SS_ERR_INVALID
+    assert(storage_copy(gid, "../etc", "x") == SS_ERR_INVALID);
+    assert(storage_copy(gid, "docs/big.bin", "a//b") == SS_ERR_INVALID);
+    assert(storage_copy(gid, "docs/sym.txt", "copied_sym.txt") == SS_ERR_INVALID);
+    assert(storage_move(gid, "docs/sym.txt", "moved_sym.txt") == SS_ERR_INVALID);
+    assert(storage_copy(gid, "empty.bin", "docs/sym.txt") == SS_ERR_INVALID);
+    assert(storage_move(gid, "empty.bin", "docs/sym.txt") == SS_ERR_INVALID);
+
+    // 8. MOVE nested file out and MOVE entire directory
+    assert(storage_move(gid, "backup/big.bin", "moved_big.bin") == 0);
+    snprintf(p5, sizeof(p5), "storage/groups/%d/backup/big.bin", gid);
+    assert(lstat(p5, &st) != 0); // source removed
+    snprintf(p5, sizeof(p5), "storage/groups/%d/moved_big.bin", gid);
+    assert_binary_file(p5, big, big_len);
+
+    assert(storage_move(gid, "backup", "archive_backup") == 0);
+    snprintf(p5, sizeof(p5), "storage/groups/%d/backup", gid);
+    assert(lstat(p5, &st) != 0);
+    snprintf(p5, sizeof(p5), "storage/groups/%d/archive_backup/sub/note.txt", gid);
+    assert_file_content(p5, "NestedSubfile");
+
+    // Cleanup
+    free(big);
+    unlink(p3); // docs/temp.part
+    unlink(p4); // docs/sym.txt
+    assert(storage_delete(gid, "docs/sub/note.txt") == 0);
+    assert(storage_delete(gid, "docs/sub") == 0);
+    assert(storage_delete(gid, "docs/big.bin") == 0);
+    assert(storage_delete(gid, "docs") == 0);
+    assert(storage_delete(gid, "archive_backup/sub/note.txt") == 0);
+    assert(storage_delete(gid, "archive_backup/sub") == 0);
+    assert(storage_delete(gid, "archive_backup") == 0);
+    assert(storage_delete(gid, "moved_big.bin") == 0);
+    assert(storage_delete(gid, "empty.bin") == 0);
+    assert(storage_delete(gid, "empty_moved.bin") == 0);
+
     char group_dir[512];
     snprintf(group_dir, sizeof(group_dir), "storage/groups/%d", gid);
     rmdir(group_dir);
@@ -195,7 +325,8 @@ int main(void)
 
     test_storage_rename_unit(gid);
     test_storage_delete_unit(gid);
+    test_storage_copy_and_move_unit(gid);
 
-    puts("STORAGE3 C1 (STORAGE_RENAME & STORAGE_DELETE) TEST PASS");
+    puts("STORAGE3 C1 (STORAGE_RENAME, DELETE, COPY & MOVE) TEST PASS");
     return 0;
 }

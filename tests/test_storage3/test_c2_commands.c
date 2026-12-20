@@ -60,11 +60,19 @@ static void test_owner_only_access_control(int gid)
     assert_recv_line_eq(sv[1], "ERR|AUTH_REQUIRED\n");
     assert(cmd_delete(sv[0], 0, gid, "draft.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|AUTH_REQUIRED\n");
+    assert(cmd_copy(sv[0], -1, gid, "draft.txt", "copy.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|AUTH_REQUIRED\n");
+    assert(cmd_move(sv[0], 0, gid, "draft.txt", "move.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|AUTH_REQUIRED\n");
 
     // 2. Invalid gid (gid <= 0) -> ERR|BAD_REQUEST
     assert(cmd_rename(sv[0], 1, 0, "draft.txt", "new.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
     assert(cmd_delete(sv[0], 1, -5, "draft.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+    assert(cmd_copy(sv[0], 1, 0, "draft.txt", "copy.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+    assert(cmd_move(sv[0], 1, -5, "draft.txt", "move.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
 
     // 3. Non-existent group (role == -1) -> ERR|NOT_FOUND
@@ -72,17 +80,29 @@ static void test_owner_only_access_control(int gid)
     assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
     assert(cmd_delete(sv[0], 1, 999999, "draft.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+    assert(cmd_copy(sv[0], 1, 999999, "draft.txt", "copy.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+    assert(cmd_move(sv[0], 1, 999999, "draft.txt", "move.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
 
     // 4. Outsider (role == 0) -> ERR|FORBIDDEN
     assert(cmd_rename(sv[0], 3, gid, "draft.txt", "new.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
     assert(cmd_delete(sv[0], 3, gid, "draft.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
+    assert(cmd_copy(sv[0], 3, gid, "draft.txt", "copy.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
+    assert(cmd_move(sv[0], 3, gid, "draft.txt", "move.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
 
     // 5. Regular Member (role == 1) -> ERR|FORBIDDEN (only Owner role == 2 allowed!)
     assert(cmd_rename(sv[0], 2, gid, "draft.txt", "member_rename.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
     assert(cmd_delete(sv[0], 2, gid, "draft.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
+    assert(cmd_copy(sv[0], 2, gid, "draft.txt", "member_copy.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
+    assert(cmd_move(sv[0], 2, gid, "draft.txt", "member_move.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|FORBIDDEN\n");
 
     // Verify draft.txt is still intact on disk
@@ -162,7 +182,42 @@ static void test_owner_rename_and_delete_handlers(int gid)
     assert(cmd_delete(sv[0], 1, gid, "final.txt") == 0);
     assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
 
-    // Cleanup remaining file and group directory
+    // 10. COPY and MOVE TCP handler tests (files, folders, duplicates, errors)
+    assert(cmd_mkdir(sv[0], 1, gid, "docs") == 0);
+    assert_recv_line_eq(sv[1], "OK|MKDIR\n");
+    char doc_file[512];
+    snprintf(doc_file, sizeof(doc_file), "storage/groups/%d/docs/a.txt", gid);
+    create_dummy_file(doc_file, "CopyMovePayload");
+
+    assert(cmd_copy(sv[0], 1, gid, "docs", "backup") == 0);
+    assert_recv_line_eq(sv[1], "OK|COPY\n");
+    assert(cmd_copy(sv[0], 1, gid, "docs", "backup") == 0);
+    assert_recv_line_eq(sv[1], "ERR|EXISTS\n");
+    assert(cmd_copy(sv[0], 1, gid, "docs", "docs/sub") == 0);
+    assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+    assert(cmd_copy(sv[0], 1, gid, "missing", "backup2") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+
+    assert(cmd_move(sv[0], 1, gid, "backup/a.txt", "b.txt") == 0);
+    assert_recv_line_eq(sv[1], "OK|MOVE\n");
+    assert(cmd_move(sv[0], 1, gid, "backup/a.txt", "c.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+    assert(cmd_move(sv[0], 1, gid, "docs", "docs/nested") == 0);
+    assert_recv_line_eq(sv[1], "ERR|BAD_REQUEST\n");
+    assert(cmd_move(sv[0], 1, gid, "docs/a.txt", "b.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|EXISTS\n");
+    assert(cmd_move(sv[0], 1, gid, "docs/a.txt", "missing_dir/c.txt") == 0);
+    assert_recv_line_eq(sv[1], "ERR|NOT_FOUND\n");
+
+    // Cleanup remaining files and directories
+    assert(cmd_delete(sv[0], 1, gid, "b.txt") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "backup") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "docs/a.txt") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
+    assert(cmd_delete(sv[0], 1, gid, "docs") == 0);
+    assert_recv_line_eq(sv[1], "OK|DELETE\n");
     assert(cmd_delete(sv[0], 1, gid, "existing.txt") == 0);
     assert_recv_line_eq(sv[1], "OK|DELETE\n");
 
