@@ -73,3 +73,9 @@ real server in a temporary directory and exercise session isolation, join
 approval, list framing, file permissions, and binary transfers through the CLI.
 
 See [the protocol reference](docs/PROTOCOL.md) for the full command list.
+
+### Test evidence
+
+See [test instructions and measured results](docs/TESTING.md).
+Run `make coverage` with GNU GCC/gcov for C line coverage and
+`make load-test` for local concurrent requests and binary file transfers.

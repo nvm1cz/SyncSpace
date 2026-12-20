@@ -250,7 +250,7 @@ int main(int argc, char **argv)
     int reuse = 1;
     if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0 ||
         bind(listener, (struct sockaddr *)&address, sizeof(address)) < 0 ||
-        listen(listener, 16) < 0) {
+        listen(listener, SOMAXCONN) < 0) {
         perror("server setup");
         close(listener);
         return EXIT_FAILURE;

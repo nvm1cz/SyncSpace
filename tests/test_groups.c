@@ -27,7 +27,7 @@ void *create_groups(void *arg)
     return NULL;
 }
 
-int main()
+int main(void)
 {
     assert(group_create(1, "teamA") == 1);
     assert(group_create(1, "teamA") == SS_ERR_EXISTS);
